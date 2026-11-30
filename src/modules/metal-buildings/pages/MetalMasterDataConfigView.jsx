@@ -15,6 +15,7 @@ import {
   deleteSnowLoad,
   importSnowLoads,
 } from "../data/snowLoadConfig.actions";
+import { listLegTypes, createLegType, updateLegType, deleteLegType } from "../data/legTypes.actions";
 
 // Master Data → Documents: one table row per document type
 // (data/documentTypes.js). Files are managed in a modal (FileAttachments).
@@ -406,6 +407,127 @@ function SnowLoadSection() {
             </div>
           </div>
           <div className="d-flex justify-content-end gap-2 mt-3">
+            <Button variant="ghost" size="sm" onClick={closeDialog} disabled={saving}>Cancel</Button>
+            <Button variant={dialog.mode === "edit" ? "primary" : "success"} size="sm" loading={saving} disabled={saving} onClick={submit}>
+              {dialog.mode === "edit" ? "Save" : "Add"}
+            </Button>
+          </div>
+        </Modal>
+      ) : null}
+    </>
+  );
+}
+
+// ─── Master Data → Leg Types (metal_s_leg_type) ───────────
+// Immediate CRUD. Name required + unique; delete blocked while Leg Height
+// prices (metal_m_leg_price_matrix) use the type.
+const EMPTY_LEG_DRAFT = { name: "", description: "" };
+const LEG_TYPE_FILTERS = createFilterConfig([
+  { key: "name", label: "Name", type: TABLE_FILTER_TYPES.TEXT },
+  { key: "description", label: "Description", type: TABLE_FILTER_TYPES.TEXT },
+]);
+
+function LegTypesSection() {
+  const [rows, setRows] = useState(null); // null = loading
+  const [dialog, setDialog] = useState(null); // { mode: "add" | "edit", row }
+  const [draft, setDraft] = useState(EMPTY_LEG_DRAFT);
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setRows(await listLegTypes());
+    } catch (err) {
+      toastError(err?.message || "Failed to load leg types.", "Leg Types");
+      setRows([]);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const openAdd = useCallback(() => { setDraft(EMPTY_LEG_DRAFT); setDialog({ mode: "add", row: null }); }, []);
+  const openEdit = useCallback((row) => {
+    setDraft({ name: row?.name ?? "", description: row?.description ?? "" });
+    setDialog({ mode: "edit", row });
+  }, []);
+  const closeDialog = useCallback(() => { if (!saving) setDialog(null); }, [saving]);
+
+  const submit = async () => {
+    if (!draft.name.trim()) { toastError("Name is required.", "Leg Types"); return; }
+    setSaving(true);
+    try {
+      if (dialog?.mode === "edit") {
+        await updateLegType(dialog.row.leg_type_id, draft);
+        toastSuccess(`${draft.name.trim()} updated.`, "Leg Types");
+      } else {
+        await createLegType(draft);
+        toastSuccess(`${draft.name.trim()} added.`, "Leg Types");
+      }
+      setDialog(null);
+      await load();
+    } catch (err) {
+      toastError(err?.message || "Save failed.", "Leg Types");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = useCallback(async (row) => {
+    try {
+      await deleteLegType(row.leg_type_id);
+      toastSuccess(`${row.name || "Leg type"} deleted.`, "Leg Types");
+      await load();
+    } catch (err) {
+      toastError(err?.message || "Delete failed.", "Leg Types");
+    }
+  }, [load]);
+
+  const columns = useMemo(() => [
+    { key: "leg_type_id", label: "ID", width: "10%", sortable: true, align: "center" },
+    { key: "name", label: "Name", width: "30%", sortable: true, render: (r) => r.name || <span className="text-muted">—</span> },
+    { key: "description", label: "Description", width: "40%", sortable: true, render: (r) => r.description || <span className="text-muted">—</span> },
+    {
+      key: "created_at", label: "Added", width: "20%", sortable: true,
+      render: (r) => (r.created_at ? new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—"),
+    },
+  ], []);
+
+  const actions = useMemo(() => [
+    { key: "edit-leg-type", label: "Edit", type: "secondary", icon: "pen", onClick: (r) => openEdit(r) },
+    {
+      key: "delete-leg-type", label: "Delete", type: "danger", icon: "trash",
+      confirmMessage: (r) => `Delete the leg type "${r.name || r.leg_type_id}"? This cannot be undone.`,
+      onClick: (r) => remove(r),
+    },
+  ], [openEdit, remove]);
+
+  return (
+    <>
+      <div className="d-flex align-items-center justify-content-between mb-3 flex-wrap gap-2">
+        <h4 className="mb-0">Leg Types</h4>
+        <Button type="button" size="sm" variant="success" onClick={openAdd}>Add Leg Type</Button>
+      </div>
+      <div className="row g-3 align-items-start">
+        <div className="col-12">
+          <Card title="Leg Types" subtitle="Leg types used by Leg Height pricing.">
+            <TableZ columns={columns} data={rows ?? []} rowIdKey="leg_type_id" actions={actions}
+              filterConfig={LEG_TYPE_FILTERS}
+              emptyMessage={rows === null ? "Loading…" : "No leg types found."} />
+          </Card>
+        </div>
+      </div>
+
+      {dialog ? (
+        <Modal show onHide={closeDialog} title={dialog.mode === "edit" ? `Edit Leg Type — ${dialog.row?.name || dialog.row?.leg_type_id}` : "Add Leg Type"}>
+          <div className="mb-3">
+            <label className="form-label small mb-1" htmlFor="leg-type-name">Name *</label>
+            <Input id="leg-type-name" value={draft.name} maxLength={100} disabled={saving}
+              onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Standard Leg" />
+          </div>
+          <div className="mb-3">
+            <label className="form-label small mb-1" htmlFor="leg-type-desc">Description</label>
+            <textarea id="leg-type-desc" className="form-control form-control-sm" rows={3} disabled={saving}
+              value={draft.description} onChange={(e) => setDraft((p) => ({ ...p, description: e.target.value }))} />
+          </div>
+          <div className="d-flex justify-content-end gap-2">
             <Button variant="ghost" size="sm" onClick={closeDialog} disabled={saving}>Cancel</Button>
             <Button variant={dialog.mode === "edit" ? "primary" : "success"} size="sm" loading={saving} disabled={saving} onClick={submit}>
               {dialog.mode === "edit" ? "Save" : "Add"}
@@ -3822,6 +3944,7 @@ export default function MetalMasterDataConfigView({ regions, zipCodes, categorie
     { key: "custom-adjustments", title: "Custom Adjustments", meta: "Custom adjustment options", pending: customAdjustmentsHook.hasPendingChanges },
     { key: "documents", title: "Documents", meta: "Stored PDFs (e.g. Purchaser Agreement)", pending: false },
     { key: "snow-load", title: "Snow Load", meta: "Snow load (psf) per ZIP", pending: false },
+    { key: "leg-types", title: "Leg Types", meta: "Leg types for Leg Height pricing", pending: false },
   ];
 
   const sideNavDisabled =
@@ -3997,6 +4120,8 @@ export default function MetalMasterDataConfigView({ regions, zipCodes, categorie
             </>
           ) : activeSection === "snow-load" ? (
             <SnowLoadSection />
+          ) : activeSection === "leg-types" ? (
+            <LegTypesSection />
           ) : activeSection === "documents" ? (
             <DocumentsSection />
           ) : activeSection === "custom-adjustments" ? (

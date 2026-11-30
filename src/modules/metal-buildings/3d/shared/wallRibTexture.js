@@ -101,12 +101,90 @@ export function createWallRibTexture(baseColor) {
   return tex;
 }
 
+// ─── SHADED RIB TEXTURE (vertical siding) ────────────────
+// The groove shading baked into the color map, lit by a fixed "groove light"
+// at the same angle the main key light hits a wall (up 0.77, toward the wall
+// 0.51), so turned/vertical ribs look exactly like horizontal ones on every
+// wall, whatever way it faces the scene lights. Flat pan = the base color.
+// Paired with a flat normal map (no extra bump) so materials stay unchanged.
+const GROOVE_LIGHT = (() => {
+  const y = 0.77, z = 0.51, l = Math.hypot(y, z);
+  return { y: y / l, z: z / l };
+})();
+export const VERTICAL_GROOVE_STRENGTH = 1; // 1 = same contrast as horizontal under the key light
+// Darkness of the shadow band beside each vertical rib: 0 = none, 1 = full
+// (original), 0.5 = half as dark. Lit face is not affected.
+export const VERTICAL_GROOVE_SHADOW = 0.5;
+// Turned 90° (and mirrored with the scene), the baked lit/shadow faces land on
+// the wrong sides and the ribs read recessed. true = flip them so vertical ribs
+// read RAISED, like the horizontal siding. Set false if a wall reads inverted.
+export const VERTICAL_GROOVE_INVERT = true;
+
+function createFlatNormalMap() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "rgb(128,128,255)";
+  ctx.fillRect(0, 0, 1, 1);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+export function createWallRibShadedTexture(baseColor) {
+  const W = 4, H = 512;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, W, H);
+
+  // Same profile sampling as createWallRibNormalMap.
+  const x0 = -WALL_RIB_MAJOR_BASE_IN / 2;
+  const step = WALL_RIB_MAJOR_SPACING_IN / H;
+  const hAt = (y) => wallRibHeightAtInches(x0 + (y + 0.5) * step) * WALL_RIB_VISUAL_SCALE;
+  for (let y = 0; y < H; y++) {
+    const dhdy = (hAt(y + 1) - hAt(y - 1)) / (2 * step);
+    let ny = dhdy * NORMAL_SIGN * (VERTICAL_GROOVE_INVERT ? -1 : 1), nz = 1;
+    const len = Math.hypot(ny, nz) || 1;
+    ny /= len; nz /= len;
+    // Lambert relative to the flat pan (flat → 1).
+    const shade = 1 + ((ny * GROOVE_LIGHT.y + nz * GROOVE_LIGHT.z) / GROOVE_LIGHT.z - 1) * VERTICAL_GROOVE_STRENGTH;
+    if (Math.abs(shade - 1) < 0.002) continue;
+    // Lit face as before; the shadow band is softened by VERTICAL_GROOVE_SHADOW.
+    ctx.fillStyle = shade > 1
+      ? `rgba(255,255,255,${Math.min(0.6, shade - 1)})`
+      : `rgba(0,0,0,${Math.min(0.6, 1 - shade) * VERTICAL_GROOVE_SHADOW})`;
+    ctx.fillRect(0, y, W, 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+
+  const normal = createFlatNormalMap();
+  normal.repeat = tex.repeat;
+  normal.offset = tex.offset;
+  normal.center = tex.center;
+  Object.defineProperty(normal, "rotation", { get: () => tex.rotation, set: () => {}, configurable: true });
+  tex.userData.normalMap = normal;
+
+  const disposeColor = tex.dispose.bind(tex);
+  tex.dispose = () => { normal.dispose(); disposeColor(); };
+  return tex;
+}
+
 // Enclosed-wall siding texture sized for a surface (world units).
 // "vertical" turns the ribs to run up the wall (rib pitch across the width);
 // anything else keeps horizontal ribs (pitch up the height). three.js applies
 // repeat before rotation, so with a 90° turn repeat.y counts ribs across u.
 export function createWallSidingTexture(baseColor, direction, widthWorld, heightWorld) {
-  const t = createWallRibTexture(baseColor);
+  // Vertical: baked groove shading (same look as horizontal on every wall).
+  const t = direction === "vertical" ? createWallRibShadedTexture(baseColor) : createWallRibTexture(baseColor);
   if (direction === "vertical") {
     t.center.set(0.5, 0.5);
     t.rotation = Math.PI / 2;

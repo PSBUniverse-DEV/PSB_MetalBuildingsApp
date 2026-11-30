@@ -16,7 +16,7 @@ import FloorPlanSvg, { isEnclosedWall } from "../components/FloorPlanSvg";
 import { buildLegendEntries } from "../components/orderForm.utils";
 import "../components/orderForm.css"; // legend styles shared with the printed floor plan
 import { getLeanToStorageDepthFt, isLeanToWithStorage } from "../data/leanToStorage";
-import { createWallRibTexture, createWallSidingTexture, WALL_RIB_TILE } from "../3d/shared/wallRibTexture";
+import { createWallSidingTexture, WALL_RIB_TILE } from "../3d/shared/wallRibTexture";
 import { setupEnvironment, SKYBOX_RADIUS, SUN_INTENSITY, skyboxRadiusFor } from "../3d/environment";
 import AppIcon from "@/shared/components/ui/AppIcon";
 
@@ -530,7 +530,7 @@ export default function BuildingPreview({
         <GutterSystem grid={grid} roofStyle={roofStyle} walls={walls} sides={gutters} downspouts={downspoutCount} />
         <WallOpenings grid={grid} openings={openings} wallColor={wallColor} onMoveOpening={onMoveOpening} onSelectOpening={onSelectOpening} selectedOpening={selectedOpening} />
         {allLeantos.map((lt, i) => (
-          <LeanToSystem key={`lt-${i}`} grid={grid} leanto={lt} hostWall={walls[lt.side_key]} roofColor={roofColor} wallColor={wallColor} trimColor={trimColor} siblingLeantos={allLeantos} roofOverhang={roofOverhang} roofDir={lt.roofPanelDir || roofDir} onWallSelect={onWallSelect} selectedWall={selectedWall} />
+          <LeanToSystem key={`lt-${i}`} grid={grid} leanto={lt} hostWall={walls[lt.side_key]} roofColor={roofColor} wallColor={wallColor} trimColor={trimColor} siblingLeantos={allLeantos} roofOverhang={roofOverhang} roofDir={lt.roofPanelDir || roofDir} sidingDirection={sidingDirection} onWallSelect={onWallSelect} selectedWall={selectedWall} />
         ))}
         {display.labels && <WallLabels grid={grid} />}
         </group>
@@ -1794,14 +1794,6 @@ function WallPanels({ grid, walls, ribEnds = {}, wallColor, twoToneColor, siding
 }
 
 // ─── SIDE WALL PANEL (textured) ────────────────────────────
-// Vertical ribs are shaped by light coming ACROSS the wall. The side fill
-// light skims the end walls but hits the side walls head-on, so vertical
-// ribs read much fainter there — boost the rib normal on side walls only
-// (tune this one value if the two still differ: higher = deeper ribs).
-const VERTICAL_SIDE_RIB_DEPTH = 2.4;
-const SIDE_RIB_NORMAL_VERTICAL = new THREE.Vector2(VERTICAL_SIDE_RIB_DEPTH, VERTICAL_SIDE_RIB_DEPTH);
-const SIDE_RIB_NORMAL_DEFAULT = new THREE.Vector2(1, 1);
-
 function SideWallPanel({ x, y, h, l, color, opacity, sidingDirection = "vertical", ribSiding = false, holes = [] }) {
   const posY = y != null ? y : h / 2;
   // Offset wall slightly outward from column line so it covers the structure
@@ -1841,9 +1833,7 @@ function SideWallPanel({ x, y, h, l, color, opacity, sidingDirection = "vertical
   return (
     <mesh position={[wallX, posY, 0]} rotation={[0, Math.PI / 2, 0]} castShadow>
       {geo ? <primitive object={geo} attach="geometry" /> : <boxGeometry args={[l, h, 0.02]} />}
-      <meshStandardMaterial map={tex} normalMap={tex.userData.normalMap}
-        normalScale={ribSiding && sidingDirection === "vertical" ? SIDE_RIB_NORMAL_VERTICAL : SIDE_RIB_NORMAL_DEFAULT}
-        transparent={opacity < 1} opacity={opacity} {...WALL_MAT} side={2} />
+      <meshStandardMaterial map={tex} normalMap={tex.userData.normalMap} transparent={opacity < 1} opacity={opacity} {...WALL_MAT} side={2} />
     </mesh>
   );
 }
@@ -3500,7 +3490,7 @@ function StorageOpeningCallouts({ offset, ow, oh, sill = 0, wallLen, place, outw
 // Renders a single lean-to attached to one side of the main building.
 // leanto: { side_key, width_ft, height_ft, render_key }
 
-function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, siblingLeantos, trimColor = TRIM_COLOR, roofOverhang = 0, roofDir = "vertical", onWallSelect = null, selectedWall = null }) {
+function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, siblingLeantos, trimColor = TRIM_COLOR, roofOverhang = 0, roofDir = "vertical", sidingDirection = "horizontal", onWallSelect = null, selectedWall = null }) {
   const { l, h, halfW, w, bayPositions } = grid;
   const side = leanto.side_key;
   const ltWidthFt = leanto.width_ft || 10;
@@ -3564,8 +3554,9 @@ function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, sib
   const drop = attachH - ltH;
   // Overhang: lean-to outward overhang follows the base roof overhang (convert ft → scene units)
   const ovH = roofOverhang > 0 ? roofOverhang * SCALE : LEANTO_OVERHANG;
-  // Side overhang (along the lean-to length) — just a minimal drip edge
-  const sideOv = 0.08;
+  // Side drip past the lean-to ends — must clear the end walls, which sit
+  // END_WALL_OFF outside the frame line (flush with the main end walls).
+  const sideOv = Math.max(0.08, END_WALL_OFF + 0.03);
   // Overhang height drop (continues same slope past column)
   const slopeRatio = drop / ltW;   // rise/run
   const ovDrop = ovH * slopeRatio; // how much lower the overhang edge is
@@ -3608,23 +3599,21 @@ function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, sib
     return base.map((v) => adjustLegAxis(v, spans));
   }, [isSide, bayPositions, ltLen, halfLtLen, l, ltOpenings]);
 
-  // Wall texture for enclosed lean-to — horizontal corrugation matching the roof
+  // Wall texture for enclosed lean-to — same siding direction as the center
+  // section (horizontal ribs, or the vertical groove texture).
   const outerWallH = outerBandFt != null ? Math.min(outerBandFt * SCALE, ltH) : ltH;
   const wallTex = useMemo(() => {
     if (!hasOuter) return null;
-    const tex = createWallRibTexture(wallColor);
-    tex.repeat.set(1, outerWallH / WALL_RIB_TILE);
-    return tex;
-  }, [hasOuter, wallColor, outerWallH]);
+    return createWallSidingTexture(wallColor, sidingDirection, ltLen, outerWallH);
+  }, [hasOuter, wallColor, sidingDirection, ltLen, outerWallH]);
 
-  // End wall texture (end walls + the storage partition — same cladding)
+  // End wall texture (end walls + the storage partition — same cladding).
+  // LeanToEndWall maps u across the lean-to run (ltW).
   const endWallTex = useMemo(() => {
     if (!hasLeftEnd && !hasRightEnd && !hasStorage) return null;
-    const tex = createWallRibTexture(wallColor);
     const avgH = (attachH + ltH) / 2;
-    tex.repeat.set(1, avgH / WALL_RIB_TILE);
-    return tex;
-  }, [hasLeftEnd, hasRightEnd, hasStorage, wallColor, attachH, ltH]);
+    return createWallSidingTexture(wallColor, sidingDirection, ltW, avgH);
+  }, [hasLeftEnd, hasRightEnd, hasStorage, wallColor, sidingDirection, ltW, attachH, ltH]);
 
   // End-wall opening cutouts — sized to match LeanToOpenings so a framed
   // opening (door / window / frameout) renders as a real hole through the wall.
@@ -3643,12 +3632,23 @@ function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, sib
   // (v = 1) so ribs line up with the gable / wall above. The texture object
   // stays stable; pitch changes only update repeat/offset.
   const fasciaH = h - attachH;
-  const ribFasciaTex = useMemo(() => createWallRibTexture(wallColor || "#e0e0e0"), [wallColor]);
+  // Recreated only when the color or siding direction changes; size changes
+  // just update repeat/offset (see note above).
+  const ribFasciaTex = useMemo(
+    () => createWallSidingTexture(wallColor || "#e0e0e0", sidingDirection, 1, 1),
+    [wallColor, sidingDirection]
+  );
   useEffect(() => {
+    if (sidingDirection === "vertical") {
+      // Vertical: rib count across the band's length (texture is turned 90°).
+      ribFasciaTex.repeat.set(1, Math.max(ltLen, 0.01) / WALL_RIB_TILE);
+      ribFasciaTex.offset.set(0, 0);
+      return;
+    }
     const r = Math.max(fasciaH, 0.01) / WALL_RIB_TILE;
     ribFasciaTex.repeat.set(1, r);
     ribFasciaTex.offset.set(0, Math.ceil(r) - r);
-  }, [ribFasciaTex, fasciaH]);
+  }, [ribFasciaTex, fasciaH, sidingDirection, ltLen]);
   useEffect(() => () => { ribFasciaTex.dispose(); }, [ribFasciaTex]);
 
   // Roof skin — same R-panel rib geometry as the main building roof
@@ -3743,25 +3743,42 @@ function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, sib
         })()}
       </group>
 
-      {/* Outer posts */}
-      {postPositions.map((p, i) => {
-        let start, end;
-        if (isSide) {
-          const outerX = sign * (halfW + ltW);
-          start = [outerX, 0, p];
-          end = [outerX, ltH, p];
-        } else {
-          const outerZ = sign * (l / 2 + ltW);
-          start = [p, 0, outerZ];
-          end = [p, ltH, outerZ];
-        }
-        return <SteelTube key={`ltp${i}`} start={start} end={end} size={LEANTO_TUBE} />;
-      })}
+      {/* Outer posts — tucked just inside enclosed lean-to walls (outer wall
+          and end walls) so no post shows through the cladding; open walls
+          keep the posts on the edge. */}
+      {(() => {
+        const inset = LEANTO_TUBE * 0.6;
+        const outerRun = ltW - (hasOuter ? inset : 0);
+        const along = (p) => {
+          if (hasLeftEnd && Math.abs(p + halfLtLen) < 1e-3) return p + inset;
+          if (hasRightEnd && Math.abs(p - halfLtLen) < 1e-3) return p - inset;
+          return p;
+        };
+        return postPositions.map((p0, i) => {
+          const p = along(p0);
+          let start, end;
+          if (isSide) {
+            const outerX = sign * (halfW + outerRun);
+            start = [outerX, 0, p];
+            end = [outerX, ltH, p];
+          } else {
+            const outerZ = sign * (l / 2 + outerRun);
+            start = [p, 0, outerZ];
+            end = [p, ltH, outerZ];
+          }
+          return <SteelTube key={`ltp${i}`} start={start} end={end} size={LEANTO_TUBE} />;
+        });
+      })()}
 
       {/* Rafters — diagonal from main eave to outer post tops, tucked just
           below the flat purlin straps (perpendicular to the roof plane) */}
-      {postPositions.map((p, i) => {
+      {postPositions.map((p0, i) => {
         const off = RAFTER_SIT;
+        // Same end inset as the posts when that end wall is enclosed.
+        const inset = LEANTO_TUBE * 0.6;
+        const p = hasLeftEnd && Math.abs(p0 + halfLtLen) < 1e-3 ? p0 + inset
+          : hasRightEnd && Math.abs(p0 - halfLtLen) < 1e-3 ? p0 - inset
+          : p0;
         if (isSide) {
           const start = [sign * halfW - sign * nRun * off, attachH - nUp * off, p];
           const end = [sign * (halfW + ltW) - sign * nRun * off, ltH - nUp * off, p];
@@ -3823,12 +3840,12 @@ function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, sib
       {hasOuter && wallTex && (
         isSide ? (
           <mesh position={[sign * (halfW + ltW), ltH - outerWallH / 2, 0]} rotation={[0, Math.PI / 2, 0]} castShadow>
-            <planeGeometry args={[ltLen, outerWallH]} />
+            <planeGeometry args={[ltLen + 2 * END_WALL_OFF, outerWallH]} />
             <meshStandardMaterial map={wallTex} normalMap={wallTex.userData.normalMap} {...WALL_MAT} side={2} />
           </mesh>
         ) : (
           <mesh position={[adjXCenter, ltH - outerWallH / 2, sign * (l / 2 + ltW)]} castShadow>
-            <planeGeometry args={[adjW, outerWallH]} />
+            <planeGeometry args={[adjW + 2 * END_WALL_OFF, outerWallH]} />
             <meshStandardMaterial map={wallTex} normalMap={wallTex.userData.normalMap} {...WALL_MAT} side={2} />
           </mesh>
         )
@@ -3861,14 +3878,14 @@ function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, sib
             {hasLeftEnd && (
               <LeanToEndWall
                 innerX={sign * halfW} outerX={sign * (halfW + ltW)}
-                innerH={attachH} outerH={ltH} z={-halfLtLen}
+                innerH={attachH} outerH={ltH} z={-halfLtLen - END_WALL_OFF}
                 tex={endWallTex} flip={false} holes={leftEndHoles} type={leftEndType}
               />
             )}
             {hasRightEnd && (
               <LeanToEndWall
                 innerX={sign * halfW} outerX={sign * (halfW + ltW)}
-                innerH={attachH} outerH={ltH} z={halfLtLen}
+                innerH={attachH} outerH={ltH} z={halfLtLen + END_WALL_OFF}
                 tex={endWallTex} flip={true} holes={rightEndHoles} type={rightEndType}
               />
             )}
@@ -3877,7 +3894,7 @@ function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, sib
           <>
             {hasLeftEnd && (
               <LeanToEndWall
-                innerX={adjXCenter - adjW / 2} outerX={adjXCenter - adjW / 2}
+                innerX={adjXCenter - adjW / 2 - END_WALL_OFF} outerX={adjXCenter - adjW / 2 - END_WALL_OFF}
                 innerH={attachH} outerH={ltH}
                 z={sign * (l / 2)} zOuter={sign * (l / 2 + ltW)}
                 isEndType tex={endWallTex} flip={false} type={leftEndType}
@@ -3885,7 +3902,7 @@ function LeanToSystem({ grid, leanto, hostWall = null, roofColor, wallColor, sib
             )}
             {hasRightEnd && (
               <LeanToEndWall
-                innerX={adjXCenter + adjW / 2} outerX={adjXCenter + adjW / 2}
+                innerX={adjXCenter + adjW / 2 + END_WALL_OFF} outerX={adjXCenter + adjW / 2 + END_WALL_OFF}
                 innerH={attachH} outerH={ltH}
                 z={sign * (l / 2)} zOuter={sign * (l / 2 + ltW)}
                 isEndType tex={endWallTex} flip={true} type={rightEndType}
