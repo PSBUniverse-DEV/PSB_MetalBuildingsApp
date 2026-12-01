@@ -285,6 +285,28 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
   // The DB row currently ships the legacy spelling "Leg Heigt".
   const normFeatureName = feature?.name?.toLowerCase().replace(/\s+/g, " ").trim();
   const isLegHeightFeature = ["leg height", "base structure leg height", "building leg height", "base structure leg", "attached lean leg"].includes(normFeatureName);
+  // Leg types per leg-height feature — in the table, add/edit and filters:
+  //   Attached Lean Leg      → "Lean Leg - Standard / Double / Ladder" only
+  //   Base Structure Leg (+ the other base leg-height names) → the non-lean
+  //   types only (Standard / Double-legs / Ladder-legs)
+  // Wall pricing (PANEL) scope: Attached Lean Wall → "Lean - …" panel types
+  // (+ Custom); Base Structure Wall → the non-lean types. Others → all.
+  const panelScope = normFeatureName === "attached lean wall" ? "lean"
+    : normFeatureName === "base structure wall" ? "base"
+    : null;
+  const isLeanLegFeature = normFeatureName === "attached lean leg";
+  const isBaseLegFeature = isLegHeightFeature && !isLeanLegFeature;
+  const featureLegTypes = useMemo(() => {
+    const isLean = (lt) => /^lean leg\b/i.test(String(lt.name ?? "").trim());
+    if (isLeanLegFeature) return (legTypes ?? []).filter(isLean);
+    if (isBaseLegFeature) return (legTypes ?? []).filter((lt) => !isLean(lt));
+    return legTypes ?? [];
+  }, [isLeanLegFeature, isBaseLegFeature, legTypes]);
+  const featureLegPrices = useMemo(() => {
+    if (!isLeanLegFeature && !isBaseLegFeature) return matrixPrices;
+    const ids = new Set(featureLegTypes.map((lt) => lt.leg_type_id));
+    return matrixPrices.filter((p) => ids.has(p.leg_type_id));
+  }, [isLeanLegFeature, isBaseLegFeature, featureLegTypes, matrixPrices]);
   const isRollupDoorFeature = normFeatureName === "rollup door" || normFeatureName === "garage door";
   const isDoorFeature = normFeatureName === "door" || normFeatureName === "walk-in door";
   const isRoofPitchFeature = feature?.render_key === "roof_pitch";
@@ -477,12 +499,12 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
               <RoofStyleMatrixEditor featureId={feature.feature_id} prices={matrixPrices} styles={styles} regions={regions} onRefresh={async () => setMatrixPrices(await loadMatrixPrices(feature.feature_id))} />
             )}
             {feature.pricing_type === "MATRIX" && isLegHeightFeature && (
-              <LegHeightMatrixEditor featureId={feature.feature_id} prices={matrixPrices} legTypes={legTypes} regions={regions} onRefresh={async () => setMatrixPrices(await loadLegHeightPrices(feature.feature_id))} />
+              <LegHeightMatrixEditor featureId={feature.feature_id} prices={featureLegPrices} legTypes={featureLegTypes} regions={regions} onRefresh={async () => setMatrixPrices(await loadLegHeightPrices(feature.feature_id))} />
             )}
             {feature.pricing_type === "MATRIX" && !isRoofStyleFeature && !isLegHeightFeature && (
               <MatrixEditor featureId={feature.feature_id} prices={matrixPrices} styles={styles} regions={regions} framings={framings} isLeanFeature={isLeanFeature} onRefresh={async () => setMatrixPrices(await loadMatrixPrices(feature.feature_id))} />
             )}
-            {feature.pricing_type === "PANEL" && <PanelEditor featureId={feature.feature_id} panelPricing={panelPricing} regions={regions} onRefresh={async () => setPanelPricing(await loadPanelPricing(feature.feature_id))} />}
+            {feature.pricing_type === "PANEL" && <PanelEditor featureId={feature.feature_id} panelPricing={panelPricing} regions={regions} panelScope={panelScope} onRefresh={async () => setPanelPricing(await loadPanelPricing(feature.feature_id))} />}
             {feature.pricing_type === "RATE" && <RateEditor featureId={feature.feature_id} rates={rates} onRefresh={async () => setRates(await loadRates(feature.feature_id))} />}
             {feature.pricing_type === "COLOR" && <ColorEditor featureId={feature.feature_id} groups={colorGroups} onRefresh={async () => setColorGroups(await loadColorGroups(feature.feature_id))} />}
             {feature.pricing_type === "PER_ITEM" && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} onRefresh={async () => setDoorWindowItems(await loadDoorWindowItems(feature.feature_id))} />}
@@ -2461,7 +2483,7 @@ function panelPricingRowLabel(row, panelTypes) {
   return `${type} / ${size}`;
 }
 
-function PanelEditor({ featureId, panelPricing, regions, onRefresh }) {
+function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope = null }) {
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
@@ -2477,17 +2499,25 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh }) {
     String(p.panel_name ?? "").toLowerCase().includes("fully closed"),
   )?.panel_type_id ?? "", [panelTypes]);
 
-  // Panel types (dropdown options; mapped from metal_s_panel_type)
+  // Panel types (dropdown options; mapped from metal_s_panel_type), limited to
+  // the feature's scope: "lean" = "Lean - …" types + Custom; "base" = non-lean.
   useEffect(() => {
     let cancelled = false;
+    const inScope = (pt) => {
+      const n = String(pt?.panel_name ?? "").trim().toLowerCase();
+      const isLean = /^lean\b/.test(n);
+      if (panelScope === "lean") return isLean || n.includes("custom");
+      if (panelScope === "base") return !isLean;
+      return true;
+    };
     (async () => {
       try {
         const types = await loadPanelTypes();
-        if (!cancelled) setPanelTypes(types ?? []);
+        if (!cancelled) setPanelTypes((types ?? []).filter(inScope));
       } catch (err) { /* silently fail */ }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [panelScope]);
 
   // Apply the default panel type once types load (doesn't clobber a manual pick).
   useEffect(() => {
@@ -2745,10 +2775,13 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh }) {
     { key: "delete-price", label: "Delete", type: "danger", icon: "trash", visible: (r) => editingId !== r.panel_pricing_id, confirm: true, confirmMessage: (r) => `Delete panel price row "${panelPricingRowLabel(r, panelTypes)}"? This cannot be undone.`, onClick: (r) => handleDelete(r), disabled: saving },
   ], [editingId, saving, handleStartEdit, handleSave, handleCancel, handleDelete, panelTypes]);
 
-  const panelPricingForTable = useMemo(() => panelPricing.map((row) => ({
-    ...row,
-    width_range: formatPanelWidthRange(row),
-  })), [panelPricing]);
+  const panelPricingForTable = useMemo(() => {
+    // Scoped pages show only rows of their panel types (all rows until types load).
+    const ids = panelScope && panelTypes.length > 0 ? new Set(panelTypes.map((pt) => pt.panel_type_id)) : null;
+    return panelPricing
+      .filter((row) => !ids || ids.has(row.panel_type_id))
+      .map((row) => ({ ...row, width_range: formatPanelWidthRange(row) }));
+  }, [panelPricing, panelScope, panelTypes]);
 
   const panelFilterConfig = useMemo(() => createFilterConfig([
     { key: "panel_type_id", label: "Panel Type", type: TABLE_FILTER_TYPES.SELECT, options: panelTypes.map((pt) => ({ label: panelTypeLabel(pt), value: String(pt.panel_type_id) })) },

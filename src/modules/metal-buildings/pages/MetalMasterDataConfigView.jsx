@@ -481,9 +481,10 @@ function LegTypesSection() {
   }, [load]);
 
   const columns = useMemo(() => [
-    { key: "leg_type_id", label: "ID", width: "10%", sortable: true, align: "center" },
-    { key: "name", label: "Name", width: "30%", sortable: true, render: (r) => r.name || <span className="text-muted">—</span> },
-    { key: "description", label: "Description", width: "40%", sortable: true, render: (r) => r.description || <span className="text-muted">—</span> },
+    // ID hidden by default (TableZ defaultVisible); edit/delete still key on leg_type_id.
+    { key: "leg_type_id", label: "ID", width: "10%", sortable: true, align: "center", defaultVisible: false },
+    { key: "name", label: "Name", width: "35%", sortable: true, render: (r) => r.name || <span className="text-muted">—</span> },
+    { key: "description", label: "Description", width: "45%", sortable: true, render: (r) => r.description || <span className="text-muted">—</span> },
     {
       key: "created_at", label: "Added", width: "20%", sortable: true,
       render: (r) => (r.created_at ? new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—"),
