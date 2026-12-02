@@ -5,6 +5,48 @@ import zipcodes from "zipcodes-us";
 import { createRegionAction, createZipCodeAction } from "./metalMasterDataConfig.actions.js";
 import { findLeantoFeature } from "./metalBuildings.data.js";
 
+// ─── PAGED READS ───────────────────────────────────────────
+// Supabase returns at most 1,000 rows per request. fetchAllRows pages a query
+// (buildQuery must return a fresh, ordered query each call) until a short
+// page; bulkLoadRegionLinks loads a region-link table for many ids in chunks.
+// Private helpers (not exported — this is a "use server" file).
+const PAGE_SIZE = 1000;
+const ID_CHUNK = 100;
+
+async function fetchAllRows(buildQuery) {
+  const all = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await buildQuery().range(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(error.message);
+    const rows = data ?? [];
+    all.push(...rows);
+    if (rows.length < PAGE_SIZE) break;
+  }
+  return all;
+}
+
+/** { [keyColumn value]: region_id[] } for every id, however many links exist. */
+async function bulkLoadRegionLinks(table, keyColumn, ids) {
+  if (!ids || ids.length === 0) return {};
+  const supabase = getSupabaseAdmin();
+  const map = {};
+  for (let i = 0; i < ids.length; i += ID_CHUNK) {
+    const chunk = ids.slice(i, i + ID_CHUNK);
+    const rows = await fetchAllRows(() => supabase
+      .from(table)
+      .select(`region_id, ${keyColumn}`)
+      .in(keyColumn, chunk)
+      .order(keyColumn, { ascending: true })
+      .order("region_id", { ascending: true }));
+    for (const row of rows) {
+      const key = row[keyColumn];
+      if (!map[key]) map[key] = [];
+      map[key].push(row.region_id);
+    }
+  }
+  return map;
+}
+
 // ─── STYLES ────────────────────────────────────────────────
 
 export async function loadStyles() {
@@ -648,20 +690,7 @@ export async function deleteLegHeightPrice(legMatrixId) {
 }
 
 export async function bulkLoadRegionLegPriceMatrix(legMatrixIds) {
-  if (!legMatrixIds || legMatrixIds.length === 0) return {};
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from("metal_m_region_legprice_matrix")
-    .select("region_id, leg_matrix_id")
-    .in("leg_matrix_id", legMatrixIds);
-  if (error) throw new Error(error.message);
-  const map = {};
-  for (const row of data ?? []) {
-    const key = row.leg_matrix_id;
-    if (!map[key]) map[key] = [];
-    map[key].push(row.region_id);
-  }
-  return map;
+  return bulkLoadRegionLinks("metal_m_region_legprice_matrix", "leg_matrix_id", legMatrixIds);
 }
 
 export async function insertRegionLegPriceMatrix(regionId, legMatrixId) {
@@ -694,21 +723,7 @@ export async function deleteRegionLegPriceMatrix(regionId, legMatrixId) {
  * Returns a Map: { option_id → region_id[] }
  */
 export async function bulkLoadRegionFeatureOption(optionIds) {
-  if (!optionIds || optionIds.length === 0) return {};
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from("metal_m_region_feature_option")
-    .select("id, region_id, option_id")
-    .in("option_id", optionIds);
-  if (error) throw new Error(error.message);
-
-  const map = {};
-  for (const row of data ?? []) {
-    const key = row.option_id;
-    if (!map[key]) map[key] = [];
-    map[key].push(row.region_id);
-  }
-  return map;
+  return bulkLoadRegionLinks("metal_m_region_feature_option", "option_id", optionIds);
 }
 
 export async function insertRegionFeatureOption(regionId, optionId) {
@@ -1250,20 +1265,7 @@ export async function deletePanelPricing(panelPricingId) {
 }
 
 export async function bulkLoadRegionPanelPriceMatrix(panelPricingIds) {
-  if (!panelPricingIds || panelPricingIds.length === 0) return {};
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from("metal_m_region_panelprice_matrix")
-    .select("region_id, panel_pricing_id")
-    .in("panel_pricing_id", panelPricingIds);
-  if (error) throw new Error(error.message);
-  const map = {};
-  for (const row of data ?? []) {
-    const key = row.panel_pricing_id;
-    if (!map[key]) map[key] = [];
-    map[key].push(row.region_id);
-  }
-  return map;
+  return bulkLoadRegionLinks("metal_m_region_panelprice_matrix", "panel_pricing_id", panelPricingIds);
 }
 
 export async function insertRegionPanelPriceMatrix(regionId, panelPricingId) {
@@ -1672,7 +1674,10 @@ export async function loadConfiguratorData() {
     supabase.from("metal_m_leg_price_matrix").select("leg_matrix_id, leg_height, price, leg_type_id, min_length, max_length").order("min_length", { ascending: true }).order("max_length", { ascending: true }).order("leg_height", { ascending: true }),
     supabase.from("metal_m_panel_pricing").select("*, metal_s_panel_type(panel_name, location_type)").or(`feature_id.is.null,feature_id.in.(${featureIds.join(",")})`).order("panel_type_id", { ascending: true }).order("width", { ascending: true }).order("max_width", { ascending: true }).order("height", { ascending: true }),
     supabase.from("metal_s_panel_type").select("*").order("panel_type_id", { ascending: true }),
-    supabase.from("metal_m_region_panelprice_matrix").select("region_id, panel_pricing_id"),
+    // Paged: every wall-panel region link (more than 1,000 rows possible).
+    fetchAllRows(() => supabase.from("metal_m_region_panelprice_matrix").select("region_id, panel_pricing_id")
+      .order("panel_pricing_id", { ascending: true }).order("region_id", { ascending: true }))
+      .then((data) => ({ data, error: null })),
   ]);
 
   if (matrixRes.error) throw new Error(matrixRes.error.message);
@@ -1695,8 +1700,12 @@ export async function loadConfiguratorData() {
 
   // Region mappings for Per Item rows (metal_s_door_window_item). An item with
   // no mapping is the default price for every region.
-  const regionDoorWindowRes = await supabase.from("metal_m_region_door_window").select("region_id, item_id");
-  if (regionDoorWindowRes.error) throw new Error(regionDoorWindowRes.error.message);
+  // Paged: every door/window/bracket/anchor region link.
+  const regionDoorWindowRes = {
+    data: await fetchAllRows(() => supabase.from("metal_m_region_door_window").select("region_id, item_id")
+      .order("item_id", { ascending: true }).order("region_id", { ascending: true })),
+    error: null,
+  };
 
   // Sales Tool → Custom Adjustments types (metal_s_custom_adjustment). Non-fatal:
   // an error (e.g. table not created yet) just leaves the list empty.
@@ -2048,20 +2057,7 @@ export async function deleteDoorWindowItem(itemId) {
 // ─── REGION DOOR / WINDOW ──────────────────────────────────
 
 export async function bulkLoadRegionDoorWindow(itemIds) {
-  if (!itemIds || itemIds.length === 0) return {};
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from("metal_m_region_door_window")
-    .select("region_id, item_id")
-    .in("item_id", itemIds);
-  if (error) throw new Error(error.message);
-  const map = {};
-  for (const row of data ?? []) {
-    const key = row.item_id;
-    if (!map[key]) map[key] = [];
-    map[key].push(row.region_id);
-  }
-  return map;
+  return bulkLoadRegionLinks("metal_m_region_door_window", "item_id", itemIds);
 }
 
 export async function insertRegionDoorWindow(regionId, itemId) {

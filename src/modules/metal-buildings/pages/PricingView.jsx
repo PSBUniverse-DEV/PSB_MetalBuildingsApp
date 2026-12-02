@@ -72,15 +72,6 @@ function roofStyleOptions(currentValue) {
   return options;
 }
 
-function formatRegionNames(regions, regionIds) {
-  const selected = new Set(regionIds ?? []);
-  if (selected.size === 0) return "All regions";
-  return regions
-    .filter((r) => selected.has(r.region_id))
-    .map((r) => `${r.name} (${r.state_code})`)
-    .join(", ");
-}
-
 function formatRegionCodes(regions, regionIds) {
   const selected = new Set(regionIds ?? []);
   if (selected.size === 0) return "All regions";
@@ -509,7 +500,7 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
             {feature.pricing_type === "COLOR" && <ColorEditor featureId={feature.feature_id} groups={colorGroups} onRefresh={async () => setColorGroups(await loadColorGroups(feature.feature_id))} />}
             {feature.pricing_type === "PER_ITEM" && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} onRefresh={async () => setDoorWindowItems(await loadDoorWindowItems(feature.feature_id))} />}
             {isRollupDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="rollup_door" onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("rollup_door"))} />}
-            {isDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="door" onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("door"))} />}
+            {isDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="door" hideSortColumn onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("door"))} />}
             {!["MATRIX", "PANEL", "RATE", "COLOR", "PER_ITEM"].includes(feature.pricing_type) && !isRollupDoorFeature && !isDoorFeature && <OptionsEditor featureId={feature.feature_id} options={options} isMultiplier={isRoofPitchFeature || isRoofOverhangFeature} allowedDimensions={(isInstallationSurfaceFeature || isConcreteSealantFeature || isInsulationMaterialFeature || isColoredScrewsFeature || isFrameGaugeFeature || isOtherFeesFeature || isTrussesFeature || isGutterDownspoutFeature) ? [] : isRoofOverhangFeature ? ["width", "length"] : isWindowFeature ? ["width", "height"] : isCustomFrameoutFeature ? ["width", "height"] : isAnchorPackageFeature ? ["width", "length"] : undefined} singleValueDimensions={(isWindowFeature || isCustomFrameoutFeature) ? ["width", "height"] : []} regions={regions} enableRegions={isCustomFrameoutFeature || isConnectionFeeFeature || isOtherFeesFeature || isPanelFeature} regionPredicate={isOtherFeesFeature ? (o) => /connection/i.test(String(o?.name ?? "")) : null} dimensionsBeforePrice={isCustomFrameoutFeature} hideName={isAnchorPackageFeature} featureName={feature.name} onRefresh={async () => setOptions(await loadOptions(feature.feature_id))} />}
           </>
         )}
@@ -903,7 +894,7 @@ function RoofStyleMatrixTable({ featureId, prices, regions, onRefresh }) {
           { label: "Width", value: `${viewRow.width ?? "—"} – ${viewRow.width_max ?? "—"}` },
           { label: "Length", value: `${viewRow.length ?? "—"} – ${viewRow.length_max ?? "—"}` },
           { label: "Base Price", value: formatCurrency(viewRow.base_price) },
-          { label: "Regions", value: formatRegionNames(regions, regionSelections[viewRow.matrix_price_id] ?? originalRegionRef.current[String(viewRow.matrix_price_id)] ?? []), full: true },
+          { label: "Regions", value: formatRegionCodes(regions, regionSelections[viewRow.matrix_price_id] ?? originalRegionRef.current[String(viewRow.matrix_price_id)] ?? []), full: true },
         ] : []}
       />
 
@@ -1275,7 +1266,7 @@ return (
           { label: "Leg Type", value: legTypes.find((lt) => lt.leg_type_id === viewRow.leg_type_id)?.name ?? viewRow.leg_type_id ?? "—" },
           { label: "Leg Height", value: viewRow.leg_height != null ? `${viewRow.leg_height}'` : "—" },
           { label: "Price", value: formatCurrency(viewRow.price) },
-          { label: "Regions", value: formatRegionNames(regions, regionSelections[viewRow.leg_matrix_id] ?? originalRegionRef.current[String(viewRow.leg_matrix_id)] ?? []), full: true },
+          { label: "Regions", value: formatRegionCodes(regions, regionSelections[viewRow.leg_matrix_id] ?? originalRegionRef.current[String(viewRow.leg_matrix_id)] ?? []), full: true },
         ] : []}
       />
 
@@ -1677,14 +1668,14 @@ function MatrixTable({ featureId, prices, styles, regions, framings, onRefresh, 
           { label: "Length", value: viewRow.length ?? "—" },
           { label: "Roof Style", value: viewRow.roof_stye ?? "—" },
           { label: "Price", value: formatCurrency(viewRow.base_price) },
-          { label: "Regions", value: formatRegionNames(regions, regionSelections[viewRow.matrix_price_id] ?? originalRegionRef.current[String(viewRow.matrix_price_id)] ?? []), full: true },
+          { label: "Regions", value: formatRegionCodes(regions, regionSelections[viewRow.matrix_price_id] ?? originalRegionRef.current[String(viewRow.matrix_price_id)] ?? []), full: true },
         ] : [
           { label: "Style", value: viewRow.style_name ?? "—" },
           { label: "Framing", value: viewRow.framing_name ?? "—" },
           { label: "Width", value: viewRow.width ?? "—" },
           { label: "Length", value: viewRow.length ?? "—" },
           { label: "Base Price", value: formatCurrency(viewRow.base_price) },
-          { label: "Regions", value: formatRegionNames(regions, regionSelections[viewRow.matrix_price_id] ?? originalRegionRef.current[String(viewRow.matrix_price_id)] ?? []), full: true },
+          { label: "Regions", value: formatRegionCodes(regions, regionSelections[viewRow.matrix_price_id] ?? originalRegionRef.current[String(viewRow.matrix_price_id)] ?? []), full: true },
         ]) : []}
       />
 
@@ -2967,7 +2958,7 @@ function DoorWindowTypeSelect({ value, options, onChange, onAddType }) {
   );
 }
 
-function DoorWindowEditor({ featureId, items, regions, onRefresh, fixedType = null }) {
+function DoorWindowEditor({ featureId, items, regions, onRefresh, fixedType = null, hideSortColumn = false }) {
   const defaultType = fixedType || "door";
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -3167,6 +3158,8 @@ function DoorWindowEditor({ featureId, items, regions, onRefresh, fixedType = nu
       
       {
         key: "sort_order", label: "Sort Order", width: 100, sortable: true,
+        // Hidden by default on the Door tab (hideSortColumn); data/order unchanged.
+        defaultVisible: !hideSortColumn,
         sortValue: (row) => Number(row.sort_order ?? 0),
         render: (row) => editingId === row.item_id
           ? <input type="number" className="form-control form-control-sm" value={editForm.sort_order} onChange={(e) => setEditForm((p) => ({ ...p, sort_order: e.target.value.replace(/[^0-9]/g, "") }))} />
@@ -3211,7 +3204,7 @@ function DoorWindowEditor({ featureId, items, regions, onRefresh, fixedType = nu
         return <span className="small text-truncate d-inline-block" style={{ maxWidth: 250 }} title={picked.map((r) => r.name).join(", ")}>{codes.join(", ")}</span>;
       },
     },
-  ], [editingId, editForm, regionSelections, regions, fixedType, typeOptions, handleAddType]);
+  ], [editingId, editForm, regionSelections, regions, fixedType, typeOptions, handleAddType, hideSortColumn]);
 
   const doorWindowActions = useMemo(() => [
     { key: "view-door-window", label: "View", type: "secondary", icon: "eye", onClick: (r) => setViewRow(r) },
@@ -3321,7 +3314,7 @@ function DoorWindowEditor({ featureId, items, regions, onRefresh, fixedType = nu
           { label: "Price", value: formatCurrency(viewRow.price) },      
            { label: "Type", value: doorWindowTypeLabel(fixedType || viewRow.item_type) },   
           { label: "Sort Order", value: viewRow.sort_order ?? "—" },
-          { label: "Regions", value: formatRegionNames(regions, regionSelections[viewRow.item_id] ?? originalRegionRef.current[String(viewRow.item_id)] ?? []), full: true },
+          { label: "Regions", value: formatRegionCodes(regions, regionSelections[viewRow.item_id] ?? originalRegionRef.current[String(viewRow.item_id)] ?? []), full: true },
         ] : []}
       />
 
