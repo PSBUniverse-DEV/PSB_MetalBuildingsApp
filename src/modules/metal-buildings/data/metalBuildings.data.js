@@ -275,6 +275,32 @@ export function parseOpeningDimensions(name) {
   return { widthFt: w, heightFt: h };
 }
 
+// ─── CUSTOM FRAMEOUT PRICE ─────────────────────────────────
+/**
+ * Price of a custom frameout, or null when no row matches.
+ * Row name = building width range ("12-30"); wall_location = "side" / "end"
+ * (empty = any wall); width and height ranges = the frameout's size in feet.
+ * A row for the delivery region wins over a row for all regions.
+ */
+export function lookupCustomFrameoutPrice({ rows = [], regionId, buildingWidth, isEndWall, width, height }) {
+  // A range with only one value set means exactly that value.
+  const inRange = (v, min, max) =>
+    (min == null && max == null) || (v >= Number(min ?? max) && v <= Number(max ?? min));
+  const matches = rows.filter((r) => {
+    const tag = /(\d+)\s*[-–]\s*(\d+)/.exec(String(r.name ?? ""));
+    const wall = String(r.wall_location ?? "").trim().toLowerCase();
+    return tag
+      && inRange(buildingWidth, tag[1], tag[2])
+      && (!wall || wall.startsWith(isEndWall ? "end" : "side"))
+      && inRange(width, r.min_width, r.max_width)
+      && inRange(height, r.min_height, r.max_height);
+  });
+  const regionsOf = (r) => (r.metal_m_region_feature_option ?? []).map((m) => m.region_id);
+  const row = matches.find((r) => regionsOf(r).includes(regionId))
+    ?? matches.find((r) => regionsOf(r).length === 0);
+  return row ? Number(row.price) : null;
+}
+
 // ─── REGION / STATE PRICING ────────────────────────────────
 
 /**

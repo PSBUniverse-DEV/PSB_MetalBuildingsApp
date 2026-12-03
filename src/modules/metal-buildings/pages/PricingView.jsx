@@ -501,7 +501,7 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
             {feature.pricing_type === "PER_ITEM" && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} onRefresh={async () => setDoorWindowItems(await loadDoorWindowItems(feature.feature_id))} />}
             {isRollupDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="rollup_door" onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("rollup_door"))} />}
             {isDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="door" hideSortColumn onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("door"))} />}
-            {!["MATRIX", "PANEL", "RATE", "COLOR", "PER_ITEM"].includes(feature.pricing_type) && !isRollupDoorFeature && !isDoorFeature && <OptionsEditor featureId={feature.feature_id} options={options} isMultiplier={isRoofPitchFeature || isRoofOverhangFeature} allowedDimensions={(isInstallationSurfaceFeature || isConcreteSealantFeature || isInsulationMaterialFeature || isColoredScrewsFeature || isFrameGaugeFeature || isOtherFeesFeature || isTrussesFeature || isGutterDownspoutFeature) ? [] : isRoofOverhangFeature ? ["width", "length"] : isWindowFeature ? ["width", "height"] : isCustomFrameoutFeature ? ["width", "height"] : isAnchorPackageFeature ? ["width", "length"] : undefined} singleValueDimensions={(isWindowFeature || isCustomFrameoutFeature) ? ["width", "height"] : []} regions={regions} enableRegions={isCustomFrameoutFeature || isConnectionFeeFeature || isOtherFeesFeature || isPanelFeature} regionPredicate={isOtherFeesFeature ? (o) => /connection/i.test(String(o?.name ?? "")) : null} dimensionsBeforePrice={isCustomFrameoutFeature} hideName={isAnchorPackageFeature} featureName={feature.name} onRefresh={async () => setOptions(await loadOptions(feature.feature_id))} />}
+            {!["MATRIX", "PANEL", "RATE", "COLOR", "PER_ITEM"].includes(feature.pricing_type) && !isRollupDoorFeature && !isDoorFeature && <OptionsEditor featureId={feature.feature_id} options={options} isMultiplier={isRoofPitchFeature || isRoofOverhangFeature} allowedDimensions={(isInstallationSurfaceFeature || isConcreteSealantFeature || isInsulationMaterialFeature || isColoredScrewsFeature || isFrameGaugeFeature || isOtherFeesFeature || isTrussesFeature || isGutterDownspoutFeature) ? [] : isRoofOverhangFeature ? ["width", "length"] : isWindowFeature ? ["width", "height"] : normFeatureName === "custom frameout" ? ["width", "length", "height"] : isCustomFrameoutFeature ? ["width", "height"] : isAnchorPackageFeature ? ["width", "length"] : undefined} singleValueDimensions={(isWindowFeature || (isCustomFrameoutFeature && normFeatureName !== "custom frameout")) ? ["width", "height"] : []} regions={regions} enableRegions={isCustomFrameoutFeature || isConnectionFeeFeature || isOtherFeesFeature || isPanelFeature} regionPredicate={isOtherFeesFeature ? (o) => /connection/i.test(String(o?.name ?? "")) : null} dimensionsBeforePrice={isCustomFrameoutFeature} nameLabel={normFeatureName === "custom frameout" ? "Width Tag" : "Option Name"} showWallLocation={normFeatureName === "custom frameout"} hideName={isAnchorPackageFeature} featureName={feature.name} onRefresh={async () => setOptions(await loadOptions(feature.feature_id))} />}
           </>
         )}
       </div>
@@ -2058,6 +2058,7 @@ const EMPTY_OPTION_FORM = {
   max_length: "",
   min_height: "",
   max_height: "",
+  wall_location: "",
   selectedRegionIds: [],
 };
 
@@ -2114,7 +2115,7 @@ function buildOptionAutoName(form) {
   return "Custom Frameout";
 }
 
-function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, allowedDimensions = null, singleValueDimensions = [], hideName = false, regions = [], enableRegions = false, regionPredicate = null, dimensionsBeforePrice = false, featureName = "Option" }) {
+function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, allowedDimensions = null, singleValueDimensions = [], hideName = false, regions = [], enableRegions = false, regionPredicate = null, dimensionsBeforePrice = false, featureName = "Option", nameLabel = "Option Name", showWallLocation = false }) {
   const pricingKey = isMultiplier ? "multiplier" : "price";
   const singleDims = useMemo(() => new Set(singleValueDimensions ?? []), [singleValueDimensions]);
   const dimensionGroups = useMemo(() => {
@@ -2178,12 +2179,12 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
 
   const handleAdd = async () => {
     const name = hideName ? "" : addForm.name.trim();
-    if (!hideName && !name) { toastError("Option name required"); return; }
+    if (!hideName && !name) { toastError(`${nameLabel} required`); return; }
     const value = parseFloat(addForm[pricingKey]);
     if (isNaN(value)) { toastError(isMultiplier ? "Multiplier required" : "Price required"); return; }
     setSaving(true);
     try {
-      const result = await upsertOption({ feature_id: featureId, name, [pricingKey]: value, ...optionDimensionPayload(addForm, dimensionKeys) });
+      const result = await upsertOption({ feature_id: featureId, name, [pricingKey]: value, ...optionDimensionPayload(addForm, dimensionKeys), ...(showWallLocation ? { wall_location: addForm.wall_location.trim() || null } : {}) });
       if (addIsRegionOption) {
         const realId = result?.option_id;
         if (realId && addForm.selectedRegionIds.length > 0) {
@@ -2203,7 +2204,7 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
   const handleStartEdit = useCallback((row) => {
     setEditingId(row.option_id);
     const regIds = regionSelections[row.option_id] ?? originalRegionRef.current[String(row.option_id)] ?? [];
-    setEditForm({ name: row.name ?? "", price: row.price ?? "", multiplier: row.multiplier ?? "", ...optionDimensionFields(row), selectedRegionIds: [...regIds] });
+    setEditForm({ name: row.name ?? "", price: row.price ?? "", multiplier: row.multiplier ?? "", ...optionDimensionFields(row), wall_location: row.wall_location ?? "", selectedRegionIds: [...regIds] });
   }, [regionSelections]);
 
   const handleCancel = useCallback(() => {
@@ -2220,12 +2221,12 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
 
   const handleSave = useCallback(async () => {
     const name = hideName ? undefined : editForm.name.trim();
-    if (!hideName && !name) { toastError("Option name required"); return; }
+    if (!hideName && !name) { toastError(`${nameLabel} required`); return; }
     const value = parseFloat(editForm[pricingKey]);
     if (isNaN(value)) { toastError(isMultiplier ? "Multiplier required" : "Price required"); return; }
     setSaving(true);
     try {
-      await upsertOption({ option_id: editingId, feature_id: featureId, name, [pricingKey]: value, ...optionDimensionPayload(editForm, dimensionKeys) });
+      await upsertOption({ option_id: editingId, feature_id: featureId, name, [pricingKey]: value, ...optionDimensionPayload(editForm, dimensionKeys), ...(showWallLocation ? { wall_location: editForm.wall_location.trim() || null } : {}) });
       if (enableRegions) {
         const editingRow = options.find((o) => o.option_id === editingId);
         if (isRegionOption(editingRow)) {
@@ -2249,7 +2250,7 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
       await onRefresh();
     } catch (err) { toastError(err.message); }
     finally { setSaving(false); }
-  }, [editingId, editForm, featureId, onRefresh, pricingKey, isMultiplier, dimensionKeys, hideName, enableRegions, options, isRegionOption]);
+  }, [editingId, editForm, featureId, onRefresh, pricingKey, isMultiplier, dimensionKeys, hideName, enableRegions, options, isRegionOption, nameLabel, showWallLocation]);
 
   const handleDelete = useCallback(async (row) => {
     setSaving(true);
@@ -2264,12 +2265,20 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
   const optionsColumns = useMemo(() => {
     const nameColumns = hideName ? [] : [
       {
-        key: "name", label: "Option Name", width: 250, sortable: true,
+        key: "name", label: nameLabel, width: 250, sortable: true,
         render: (row) => editingId === row.option_id
           ? <input className="form-control form-control-sm" value={editForm.name} onChange={(e) => setEditForm((p) => ({ ...p, name: e.target.value }))} />
           : row.name,
       },
     ];
+    const wallColumns = showWallLocation ? [
+      {
+        key: "wall_location", label: "Wall Location", width: 170, sortable: true,
+        render: (row) => editingId === row.option_id
+          ? <input className="form-control form-control-sm" value={editForm.wall_location} onChange={(e) => setEditForm((p) => ({ ...p, wall_location: e.target.value }))} />
+          : (row.wall_location || "—"),
+      },
+    ] : [];
     const priceColumn = {
       key: pricingKey, label: isMultiplier ? "Multiplier" : "Price", width: 140, sortable: true,
       render: (row) => editingId === row.option_id
@@ -2339,13 +2348,14 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
 
     return [
       ...nameColumns,
-      // Custom Frameout: Width/Height before Price (dimension-first layout).
+      ...wallColumns,
+      // Custom Frameout: sizes before Price (dimension-first layout).
       ...(dimensionsBeforePrice ? dimensionCols : []),
       priceColumn,
       ...(dimensionsBeforePrice ? [] : dimensionCols),
       ...regionColumns,
     ];
-  }, [editingId, editForm, pricingKey, isMultiplier, dimensionGroups, singleDims, hideName, regionSelections, regions, enableRegions, dimensionsBeforePrice, isRegionOption]);
+  }, [editingId, editForm, pricingKey, isMultiplier, dimensionGroups, singleDims, hideName, regionSelections, regions, enableRegions, dimensionsBeforePrice, isRegionOption, nameLabel, showWallLocation]);
 
   const optionsActions = useMemo(() => [
     { key: "view-option", label: "View", type: "secondary", icon: "eye", onClick: (r) => setViewRow(r) },
@@ -2357,10 +2367,11 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
   ], [editingId, saving, handleStartEdit, handleSave, handleCancel, handleDelete]);
 
   const optionsFilterConfig = useMemo(() => createFilterConfig([
-    ...(hideName ? [] : [{ key: "name", label: "Option Name", type: TABLE_FILTER_TYPES.TEXT }]),
+    ...(hideName ? [] : [{ key: "name", label: nameLabel, type: TABLE_FILTER_TYPES.TEXT }]),
     { key: pricingKey, label: isMultiplier ? "Multiplier" : "Price", type: TABLE_FILTER_TYPES.TEXT },
+    ...(showWallLocation ? [{ key: "wall_location", label: "Wall Location", type: TABLE_FILTER_TYPES.TEXT }] : []),
     ...dimensionColumns.map((d) => ({ key: d.key, label: d.label, type: TABLE_FILTER_TYPES.TEXT })),
-  ]), [pricingKey, isMultiplier, dimensionColumns, hideName]);
+  ]), [pricingKey, isMultiplier, dimensionColumns, hideName, nameLabel, showWallLocation]);
 
   return (
     <div>
@@ -2390,7 +2401,7 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
         <div className="d-flex gap-2 align-items-end flex-wrap">
           {!hideName && (
             <div style={{ flex: 2, minWidth: 180 }}>
-              <label className="form-label small mb-1">Option Name *</label>
+              <label className="form-label small mb-1">{nameLabel} *</label>
               <input className="form-control form-control-sm" value={addForm.name} onChange={(e) => setAddForm({ ...addForm, name: e.target.value })} />
             </div>
           )}
@@ -2400,6 +2411,12 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
           </div>
         </div>
         <div className="row g-2 mt-2">
+          {showWallLocation && (
+            <div className="col-6">
+              <label className="form-label small mb-1">Wall Location</label>
+              <input className="form-control form-control-sm" value={addForm.wall_location} onChange={(e) => setAddForm({ ...addForm, wall_location: e.target.value })} />
+            </div>
+          )}
           {dimensionGroups.map((g) => (
             <div key={g.key} className="col-6">
               <label className="form-label small mb-1">{g.label}</label>
@@ -2446,9 +2463,13 @@ function OptionsEditor({ featureId, options, onRefresh, isMultiplier = false, al
         onHide={() => setViewRow(null)}
         title="Option"
         fields={viewRow ? [
-          ...(hideName ? [] : [{ label: "Option Name", value: viewRow.name ?? "—" }]),
+          ...(hideName ? [] : [{ label: nameLabel, value: viewRow.name ?? "—" }]),
           { label: isMultiplier ? "Multiplier" : "Price", value: isMultiplier ? (viewRow.multiplier ?? "—") : formatCurrency(viewRow.price) },
-          ...dimensionColumns.map((d) => ({ label: d.label, value: viewRow[d.key] ?? "—" })),
+          ...(showWallLocation ? [{ label: "Wall Location", value: viewRow.wall_location || "—" }] : []),
+          ...dimensionGroups.map((g) => ({
+            label: g.label,
+            value: singleDims.has(g.key) ? (viewRow[g.min] ?? "—") : formatRange(viewRow[g.min], viewRow[g.max]),
+          })),
           ...(enableRegions && isRegionOption(viewRow) ? [{ label: "Regions", value: formatRegionCodes(regions, regionSelections[viewRow.option_id] ?? originalRegionRef.current[String(viewRow.option_id)] ?? []), full: true }] : []),
         ] : []}
       />

@@ -1578,6 +1578,7 @@ export async function upsertOption(row) {
     if (row.max_length !== undefined) payload.max_length = row.max_length;
     if (row.min_height !== undefined) payload.min_height = row.min_height;
     if (row.max_height !== undefined) payload.max_height = row.max_height;
+    if (row.wall_location !== undefined) payload.wall_location = row.wall_location;
     const { data, error } = await supabase
       .from("metal_s_feature_option")
       .update(payload)
@@ -1601,6 +1602,7 @@ export async function upsertOption(row) {
       max_length: row.max_length ?? null,
       min_height: row.min_height ?? null,
       max_height: row.max_height ?? null,
+      ...(row.wall_location !== undefined ? { wall_location: row.wall_location } : {}),
     })
     .select("*")
     .single();
@@ -1653,7 +1655,7 @@ export async function loadConfiguratorData() {
       const PAGE = 1000;
       const all = [];
       for (let from = 0; ; from += PAGE) {
-        const { data, error } = await supabase.from("metal_s_feature_option").select("*")
+        const { data, error } = await supabase.from("metal_s_feature_option").select("*, metal_m_region_feature_option(region_id)")
           .in("feature_id", featureIds).eq("is_active", true)
           .order("sort_order", { ascending: true }).order("option_id", { ascending: true })
           .range(from, from + PAGE - 1);

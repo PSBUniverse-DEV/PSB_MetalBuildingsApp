@@ -34,6 +34,7 @@ import {
   mergeDimValue,
   buildDefaultRoofOverhangAddOn,
   parseOpeningDimensions,
+  lookupCustomFrameoutPrice,
   resolveDefaultColorSelections,
   resolveSelectedColorOption,
   resolveDefaultAddOns,
@@ -47,7 +48,7 @@ import EstimateDetailsDrawer from "../components/EstimateDetailsDrawer";
 import { buildEstimate } from "../components/estimateDrawer.utils";
 import { getStyleProfile, isFeatureAllowed, isAccessoryAllowed, resolveStyleKey, getDefaultWallMode } from "../data/styleProfiles";
 import { getStyleIconPath } from "../data/styleIcons";
-import { resolveOpeningType } from "../data/openings";
+import { parseOpening, resolveOpeningType } from "../data/openings";
 import { findRegionByZipCode, addZipCodeAction, lookupZipDetailsAction, lookupRegionBasePrice, lookupRoofStyleBasePrice, lookupLeantoBasePrice, lookupConnectionFee, lookupLegHeightPrice, findSnowLoadByZipCode, addSnowLoadForZipCode, findSnowLoadRateByWidth } from "../data/metalBuildings.actions";
 import useTaxRate from "../components/useTaxRate";
 import "./configuratorV1.css";
@@ -242,7 +243,7 @@ const STORAGE_WALL_KEYS = new Set(Object.keys(EMPTY_STORAGE_OPENINGS));
 // Shared move plumbing for an opening list (center or storage): writes posFt
 // (feet from wall center) and a sillFt that only applies to windows/vents/
 // frameouts (doors stay on the floor). Returns the new list, or null to bail.
-function applyOpeningMove(list, idx, posFt, sillFt = 0) {
+function applyOpeningMove(list, idx, posFt, sillFt, wallLenFt) {
   if (!list || idx < 0 || idx >= list.length) return null;
   const next = [...list];
   const item = next[idx];
@@ -256,6 +257,60 @@ function applyOpeningMove(list, idx, posFt, sillFt = 0) {
     ? Math.max(0, Number(sillFt) || 0)
     : 0;
   next[idx] = { ...item, posFt, sillFt: sill };
+  const freePos = nearestFreePos(next, idx, wallLenFt);
+  if (freePos == null) return null; // no room: stay where it was
+  next[idx].posFt = freePos;
+  return next;
+}
+
+// ─── OPENING OVERLAP ───────────────────────────────────────
+const OPENING_GAP_FT = 0.5; // smallest gap left between two openings when dragging
+
+// Where each opening sits on its wall (feet), as the 3D view draws it.
+function openingBoxes(list, wallLenFt) {
+  const parsed = list.map(parseOpening);
+  const spacing = wallLenFt / (parsed.filter(Boolean).length + 1);
+  let slot = 0;
+  return list.map((item, i) => {
+    const p = parsed[i];
+    if (!p) return null;
+    slot += 1;
+    const bottom = p.type === "window" || p.type === "vent" ? Number(item.sillFt) || 0 : 0;
+    return { pos: item.posFt ?? spacing * slot - wallLenFt / 2, width: p.wFt, bottom, top: bottom + p.hFt };
+  });
+}
+
+const sameHeight = (a, b) => a.bottom < b.top - 0.01 && b.bottom < a.top - 0.01;
+
+// Closest position to the dragged one that clears the other openings (null = none).
+function nearestFreePos(list, idx, wallLenFt) {
+  const boxes = openingBoxes(list, wallLenFt);
+  const me = boxes[idx];
+  if (!me) return list[idx].posFt;
+  const maxPos = wallLenFt / 2 - me.width / 2 - 0.25;
+  const others = boxes.filter((b, i) => b && i !== idx && sameHeight(me, b));
+  const reach = (b) => (me.width + b.width) / 2 + OPENING_GAP_FT;
+  return [me.pos, ...others.flatMap((b) => [b.pos - reach(b), b.pos + reach(b)])]
+    .filter((pos) => Math.abs(pos) <= maxPos + 0.01 && others.every((b) => Math.abs(pos - b.pos) >= reach(b) - 0.01))
+    .sort((a, b) => Math.abs(a - me.pos) - Math.abs(b - me.pos))[0] ?? null;
+}
+
+// Spread a wall's openings evenly, only when two of them overlap.
+function spreadIfOverlapping(list, wallLenFt) {
+  const boxes = openingBoxes(list, wallLenFt)
+    .map((b, i) => (b ? { ...b, i } : null))
+    .filter(Boolean)
+    .sort((a, b) => a.pos - b.pos);
+  const clash = boxes.some((a, n) => boxes.slice(n + 1).some((b) =>
+    sameHeight(a, b) && b.pos - a.pos < (a.width + b.width) / 2 - 0.01));
+  if (!clash) return list;
+  const gap = (wallLenFt - boxes.reduce((sum, b) => sum + b.width, 0)) / (boxes.length + 1);
+  const next = [...list];
+  let edge = -wallLenFt / 2;
+  for (const b of boxes) {
+    next[b.i] = { ...list[b.i], posFt: edge + gap + b.width / 2 };
+    edge += gap + b.width;
+  }
   return next;
 }
 
@@ -423,7 +478,7 @@ function parseItemDimensions(name) {
 // items keep the renderer's pure auto-spacing.
 function placeOpeningInWall(list, entry, wallLenFt) {
   const hasPinned = list.some((e) => e.posFt != null);
-  if (!hasPinned) return [...list, entry];
+  if (!hasPinned) return spreadIfOverlapping([...list, entry], wallLenFt);
   const spacing = wallLenFt / (list.length + 1);
   const snapshot = list.map((e, i) => (e.posFt != null ? e : { ...e, posFt: spacing * (i + 1) - wallLenFt / 2 }));
   const wOf = (e) => parseItemDimensions(e.name)?.widthFt ?? 3;
@@ -440,7 +495,7 @@ function placeOpeningInWall(list, entry, wallLenFt) {
   if (cursor < half) gaps.push([cursor, half]);
   gaps.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]));
   const gap = gaps[0];
-  return [...snapshot, { ...entry, posFt: gap ? (gap[0] + gap[1]) / 2 : 0 }];
+  return spreadIfOverlapping([...snapshot, { ...entry, posFt: gap ? (gap[0] + gap[1]) / 2 : 0 }], wallLenFt);
 }
 
 // Structural clearance rules
@@ -477,6 +532,17 @@ function getWallHeightFt(section, buildingHeight, leantos, wallKey) {
   }
   return lt.height_ft;
 }
+
+// True when a wall runs across the building (front/back direction).
+function isEndWall(section, wallKey, storage) {
+  if (section === "center") return wallKey === "front" || wallKey === "back";
+  const host = section === "storage" ? storage?.location : section;
+  const hostIsEnd = host === "front" || host === "back";
+  return wallKey === "outer" || wallKey === "inner" ? hostIsEnd : !hostIsEnd;
+}
+
+const customFrameoutName = (w, h) => `${w}' x ${h}' Custom Frameout`;
+const isCustomFrameout = (item) => String(item?.item_id ?? "").startsWith("custom-frameout");
 
 function validateItemForWall(item, existingItems, wallWidthFt, wallHeightFt) {
   const dims = parseItemDimensions(item.name);
@@ -1447,6 +1513,8 @@ export default function ConfiguratorView({ data }) {
   const [selectedOpening, setSelectedOpening] = useState(null);
   const [rightPanelMode, setRightPanelMode] = useState("building");
   const [editingItemIdx, setEditingItemIdx] = useState(null);
+  // Open Custom Frameout panel: { idx (null = new item), width, height }.
+  const [customFrameout, setCustomFrameout] = useState(null);
   const [constraintWarning, setConstraintWarning] = useState(null);
   const [leantoFocusTick, setLeantoFocusTick] = useState(0);
 
@@ -1456,6 +1524,7 @@ export default function ConfiguratorView({ data }) {
   if (prevWallSection !== currentWallSection) {
     setPrevWallSection(currentWallSection);
     setEditingItemIdx(null);
+    setCustomFrameout(null);
     setConstraintWarning(null);
     setSelectedOpening(null);
   }
@@ -2744,18 +2813,14 @@ export default function ConfiguratorView({ data }) {
     // Center Storage openings live in their own bucket (storageOpenings) keyed
     // by the storage wall — route those keys there; anything else is a
     // center-section wall (left/right/front/back) in doorWindowSelections.
-    if (STORAGE_WALL_KEYS.has(wall)) {
-      setStorageOpenings((prev) => {
-        const next = applyOpeningMove(prev[wall], idx, posFt, sillFt);
-        return next ? { ...prev, [wall]: next } : prev;
-      });
-      return;
-    }
-    setDoorWindowSelections((prev) => {
-      const next = applyOpeningMove(prev[wall], idx, posFt, sillFt);
+    const isStorage = STORAGE_WALL_KEYS.has(wall);
+    const wallLenFt = getWallWidthFt(wall, isStorage ? "storage" : "center", width, length, [], storageConfig);
+    const setOpenings = isStorage ? setStorageOpenings : setDoorWindowSelections;
+    setOpenings((prev) => {
+      const next = applyOpeningMove(prev[wall], idx, posFt, sillFt, wallLenFt);
       return next ? { ...prev, [wall]: next } : prev;
     });
-  }, []);
+  }, [width, length, storageConfig]);
 
   const handleSelectOpening = useCallback((wall, idx) => {
     setSelectedOpening(wall == null || idx == null ? null : { wall, idx });
@@ -2810,6 +2875,7 @@ export default function ConfiguratorView({ data }) {
   };
 
   const removeItemFromWall = (removeIdx) => {
+    setCustomFrameout(null);
     setSelectedOpening(null);
     if (activeSection === "storage") {
       setStorageOpenings((prev) => {
@@ -2866,7 +2932,7 @@ export default function ConfiguratorView({ data }) {
           item_id: newItem.item_id, name: newItem.name, price: newItem.price, item_type: newItem.item_type,
           posFt: list[replaceIdx]?.posFt, sillFt: list[replaceIdx]?.sillFt,
         };
-        return { ...prev, [activeWall]: list };
+        return { ...prev, [activeWall]: spreadIfOverlapping(list, wallW) };
       });
       return;
     }
@@ -2875,7 +2941,7 @@ export default function ConfiguratorView({ data }) {
       setDoorWindowSelections((prev) => {
         const list = [...(prev[activeWall] || [])];
         list[replaceIdx] = { item_id: newItem.item_id, name: newItem.name, price: newItem.price, item_type: newItem.item_type, posFt: list[replaceIdx]?.posFt, sillFt: list[replaceIdx]?.sillFt };
-        return { ...prev, [activeWall]: list };
+        return { ...prev, [activeWall]: spreadIfOverlapping(list, wallW) };
       });
     } else {
       const ltIdx = leantos.findIndex((lt) => lt.side_key === activeSection);
@@ -2888,6 +2954,72 @@ export default function ConfiguratorView({ data }) {
         return { ...entry, openings: { ...openings, [activeWall]: list } };
       }));
     }
+  };
+
+  // ─── CUSTOM FRAMEOUT ─────────────────────────────────────
+  const customFrameoutRows = useMemo(() => {
+    const feature = features.find((f) => String(f.name ?? "").trim().toLowerCase() === "custom frameout");
+    return feature ? options.filter((o) => o.feature_id === feature.feature_id) : [];
+  }, [features, options]);
+  const customFrameoutPrice = useCallback((section, wall, w, h) => lookupCustomFrameoutPrice({
+    rows: customFrameoutRows,
+    regionId: selectedRegion?.region_id,
+    buildingWidth: width,
+    isEndWall: isEndWall(section, wall, storageConfig),
+    width: w,
+    height: h,
+  }), [customFrameoutRows, selectedRegion, width, storageConfig]);
+
+  // Reprice placed custom frameouts when the building width or region changes.
+  useEffect(() => {
+    const reprice = (section, walls) => {
+      let changed = false;
+      const next = Object.fromEntries(Object.entries(walls ?? {}).map(([wall, list]) => [wall, (list ?? []).map((item) => {
+        if (!isCustomFrameout(item)) return item;
+        const dims = parseItemDimensions(item.name);
+        const price = customFrameoutPrice(section, wall, dims.widthFt, dims.heightFt);
+        if (price == null || price === item.price) return item;
+        changed = true;
+        return { ...item, price };
+      })]));
+      return changed ? next : walls;
+    };
+    setDoorWindowSelections((prev) => reprice("center", prev));
+    setStorageOpenings((prev) => reprice("storage", prev));
+    setLeantos((prev) => {
+      const next = prev.map((lt) => {
+        const openings = reprice(lt.side_key, lt.openings);
+        return openings === lt.openings ? lt : { ...lt, openings };
+      });
+      return next.some((lt, i) => lt !== prev[i]) ? next : prev;
+    });
+  }, [customFrameoutPrice]);
+
+  // Sizes offered in the panel: whole feet that fit this wall and have a price.
+  const frameoutPanel = (() => {
+    if (!customFrameout) return null;
+    const editIdx = isCustomFrameout(currentWallItems[customFrameout.idx]) ? customFrameout.idx : null;
+    const others = currentWallItems.filter((_, i) => i !== editIdx);
+    const wallW = getWallWidthFt(activeWall, activeSection, width, length, leantos, storageConfig);
+    const wallH = getWallHeightFt(activeSection, height, leantos, activeWall);
+    const feet = (max) => Array.from({ length: Math.max(0, Math.floor(max)) }, (_, i) => i + 1);
+    const heightsFor = (w) => feet(wallH - HEIGHT_CLEARANCE_FT)
+      .filter((h) => customFrameoutPrice(activeSection, activeWall, w, h) != null);
+    const widths = feet(wallW).filter((w) =>
+      validateItemForWall({ name: customFrameoutName(w, 1) }, others, wallW, wallH).ok && heightsFor(w).length > 0);
+    if (widths.length === 0) return { widths, heights: [] };
+    const w = widths.includes(customFrameout.width) ? customFrameout.width : widths[0];
+    const heights = heightsFor(w);
+    const h = heights.includes(customFrameout.height) ? customFrameout.height : heights[0];
+    return { editIdx, widths, heights, w, h, price: customFrameoutPrice(activeSection, activeWall, w, h) };
+  })();
+
+  const saveCustomFrameout = () => {
+    const { editIdx, w, h, price } = frameoutPanel;
+    const item = { item_id: `custom-frameout:${w}x${h}`, name: customFrameoutName(w, h), price, item_type: "frameout" };
+    if (editIdx == null) addItemToWall(item);
+    else replaceItemOnWall(editIdx, item);
+    setCustomFrameout(null);
   };
 
   const duplicateItemOnWall = (dupIdx) => {
@@ -3044,8 +3176,12 @@ export default function ConfiguratorView({ data }) {
   // ─── ITEM TYPES from DB ──────────────────────────────────
   const itemTypes = useMemo(() => {
     if (!doorWindowItems || doorWindowItems.length === 0) return [];
-    return [...new Set(doorWindowItems.map((i) => resolveOpeningType(i)))];
-  }, [doorWindowItems]);
+    // Anchors and brackets share this table but are added in the Materials tab.
+    const materialIds = [bracketFeature?.feature_id, anchorFeature?.feature_id].filter((id) => id != null);
+    const wallItems = doorWindowItems.filter((i) =>
+      !materialIds.includes(i.feature_id) && !/anchor|bracket|backet/.test(resolveOpeningType(i)));
+    return [...new Set(wallItems.map((i) => resolveOpeningType(i)))];
+  }, [doorWindowItems, bracketFeature, anchorFeature]);
 
   // ─── ADD LEAN-TO HELPER ──────────────────────────────────
   // Build a default lean-to object for a side. Width/Height snap to the
@@ -4076,7 +4212,49 @@ export default function ConfiguratorView({ data }) {
                     <ItemCard key={type} type={type} label={label} items={items} onAdd={addItemToWall} />
                   );
                 })}
+                {customFrameoutRows.length > 0 && isAccessoryAllowed(styleProfile, "frameout") && (
+                  <ItemCard type="frameout" label="Custom Frameout" items={[null]} onAdd={() => setCustomFrameout({ idx: null })} />
+                )}
               </div>
+              {frameoutPanel && (
+                <div className="border rounded p-3 mt-3">
+                  <div className="fw-semibold small mb-2">Custom Size Frameout</div>
+                  {frameoutPanel.widths.length === 0 ? (
+                    <p className="text-muted small mb-2">No priced frameout size fits this wall.</p>
+                  ) : (
+                    <>
+                      <div className="row g-2 mb-2">
+                        <div className="col-6">
+                          <label className="form-label small mb-1" htmlFor="cf-width">Width</label>
+                          <select id="cf-width" className="form-select form-select-sm" value={frameoutPanel.w}
+                            onChange={(e) => setCustomFrameout((p) => ({ ...p, width: Number(e.target.value) }))}>
+                            {frameoutPanel.widths.map((v) => <option key={v} value={v}>{v}&apos;</option>)}
+                          </select>
+                        </div>
+                        <div className="col-6">
+                          <label className="form-label small mb-1" htmlFor="cf-height">Height</label>
+                          <select id="cf-height" className="form-select form-select-sm" value={frameoutPanel.h}
+                            onChange={(e) => setCustomFrameout((p) => ({ ...p, height: Number(e.target.value) }))}>
+                            {frameoutPanel.heights.map((v) => <option key={v} value={v}>{v}&apos;</option>)}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="d-flex justify-content-between small mb-2">
+                        <span>Price</span>
+                        <span className="fw-semibold">{formatCurrency(frameoutPanel.price)}</span>
+                      </div>
+                    </>
+                  )}
+                  <div className="d-flex justify-content-end gap-2">
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setCustomFrameout(null)}>Cancel</Button>
+                    {frameoutPanel.widths.length > 0 && (
+                      <Button type="button" size="sm" variant="primary" onClick={saveCustomFrameout}>
+                        {frameoutPanel.editIdx == null ? "Add" : "Save"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Items on current wall */}
@@ -4110,7 +4288,10 @@ export default function ConfiguratorView({ data }) {
                       title={hasViolation ? `⚠ ${tooWide ? "Too wide" : "Too tall"} for this wall — remove or resize the building` : ""}>
                       <span className="small">{hasViolation && <AppIcon icon="ban" className="text-danger me-1" style={{ fontSize: 10 }} />}{item.name}</span>
                       <div className="d-flex align-items-center gap-3">
-                        <AppIcon icon="pen" className={isEditing ? "text-primary" : "text-muted"} style={{ fontSize: 14, cursor: "pointer", padding: 2 }} onClick={() => setEditingItemIdx(isEditing ? null : idx)} />
+                        <AppIcon icon="pen" className={isEditing ? "text-primary" : "text-muted"} style={{ fontSize: 14, cursor: "pointer", padding: 2 }} onClick={() => {
+                          if (isCustomFrameout(item)) setCustomFrameout({ idx, width: dims.widthFt, height: dims.heightFt });
+                          else setEditingItemIdx(isEditing ? null : idx);
+                        }} />
                         <AppIcon icon="copy" className="text-muted" style={{ fontSize: 14, cursor: "pointer", padding: 2 }} onClick={() => duplicateItemOnWall(idx)} title="Duplicate" />
                         <AppIcon icon="trash" className="text-danger" style={{ fontSize: 14, cursor: "pointer", padding: 2 }} onClick={() => removeItemFromWall(idx)} />
                       </div>

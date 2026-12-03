@@ -1139,13 +1139,16 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {} }) {
         // Outer column rail flows into sloped top chord
         // Inner column rail flows into horizontal bottom chord
         const railGap = MAIN_TUBE * 1.8;
+        // With walls on, the outer rail moves in to the wall line so the
+        // cladding covers the columns.
+        const railOut = hasAnyWall ? 0 : railGap / 2;
         const webSegs = Math.max(5, Math.round(h / (MAIN_TUBE * 3)));
 
         // ── Column lattice (each side) ──
         for (const side of [-1, 1]) {
           const cx = side * halfW;
-          const outerX = cx + side * railGap / 2;
-          const innerX = cx - side * railGap / 2;
+          const outerX = cx + side * railOut;
+          const innerX = outerX - side * railGap;
           // Outer rail: ground → eave (continues as top chord)
           m.push({ s: [outerX, 0, z], e: [outerX, h, z], t: BRACE_TUBE });
           // Inner rail: ground → eave (continues as bottom chord)
@@ -1165,6 +1168,12 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {} }) {
           m.push({ s: [innerX, 0, z], e: [outerX, 0, z], t: BRACE_TUBE });
           // Eave tie (connects outer rail to inner rail at top — bridges to chords)
           m.push({ s: [innerX, h, z], e: [outerX, h, z], t: BRACE_TUBE });
+          // Solid corner post closing the gap between the side and end walls.
+          const sideClad = side === -1 ? hasLeft : hasRight;
+          const endClad = bi === 0 ? hasFront : hasBack;
+          if (isEdgeBay && sideClad && endClad) {
+            m.push({ s: [cx, 0, z], e: [cx, h, z], t: MAIN_TUBE * 1.15 });
+          }
         }
 
         // ── Roof truss (continuous with columns) ──
@@ -1173,7 +1182,6 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {} }) {
         // it, zigzag webbing with verticals between the chords, and a king post
         // at the ridge where the two bottom chords meet.
         if (isEdgeBay || !isFullyEnclosed) {
-          const leftOuter  = -halfW - railGap / 2;
           const rightOuter =  halfW + railGap / 2;
           const ridgeY = h + roofPeak;
           // Truss depth — vertical distance between the parallel chords.
@@ -1183,13 +1191,13 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {} }) {
           const DIVS = 8;
 
           for (const side of [-1, 1]) {
-            const tStart = side === -1 ? leftOuter : rightOuter;
+            const tStart = side * (halfW + railOut);
             if (side === -1) {
               // Top chord (continuous with the column outer rails) and the
               // parallel bottom chord trussDepth below it — each one mitered
               // piece across the span, closed at the apex.
               m.push(miterMember(rightOuter, h, ridgeY, z, SECONDARY_TUBE));
-              m.push(miterMember(rightOuter, h - trussDepth, ridgeY - trussDepth, z, SECONDARY_TUBE));
+              m.push(miterMember(halfW + railOut, h - trussDepth, ridgeY - trussDepth, z, SECONDARY_TUBE));
             }
 
             for (let di = 0; di < DIVS; di++) {
@@ -1365,7 +1373,7 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {} }) {
       }
     }
     return m;
-  }, [l, h, halfW, roofPeak, slopeDirX, slopeDirY, preset, bayPositions, hasLeft, hasRight, hasAnyWall, isFullyEnclosed, openings]);
+  }, [l, h, halfW, roofPeak, slopeDirX, slopeDirY, preset, bayPositions, hasLeft, hasRight, hasFront, hasBack, hasAnyWall, isFullyEnclosed, openings]);
 
   return (
     <group>
@@ -3053,8 +3061,8 @@ function MonoEndWall({ w, hTall, hShort, z, type, color, twoToneColor = null, sp
 const MAIN_TUBE_SKIN = MAIN_TUBE * 0.6 + 0.005;
 
 // Opening types that may sit above the floor (vertical drag / sillFt).
-// Walk-in doors and rollup doors must meet the floor, so their sill is 0.
-const Y_MOVABLE_TYPES = new Set(["window", "vent", "frameout"]);
+// Doors, rollup doors and frameouts must meet the floor, so their sill is 0.
+const Y_MOVABLE_TYPES = new Set(["window", "vent"]);
 const isYmovable = (type) => Y_MOVABLE_TYPES.has(type);
 
 // ─── STRUCTURAL LEG ADJUSTMENT ─────────────────────────────
