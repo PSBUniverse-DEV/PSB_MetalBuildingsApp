@@ -501,7 +501,7 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
             {feature.pricing_type === "PER_ITEM" && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} onRefresh={async () => setDoorWindowItems(await loadDoorWindowItems(feature.feature_id))} />}
             {isRollupDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="rollup_door" onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("rollup_door"))} />}
             {isDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="door" hideSortColumn onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("door"))} />}
-            {!["MATRIX", "PANEL", "RATE", "COLOR", "PER_ITEM"].includes(feature.pricing_type) && !isRollupDoorFeature && !isDoorFeature && <OptionsEditor featureId={feature.feature_id} options={options} isMultiplier={isRoofPitchFeature || isRoofOverhangFeature} allowedDimensions={(isInstallationSurfaceFeature || isConcreteSealantFeature || isInsulationMaterialFeature || isColoredScrewsFeature || isFrameGaugeFeature || isOtherFeesFeature || isTrussesFeature || isGutterDownspoutFeature) ? [] : isRoofOverhangFeature ? ["width", "length"] : isWindowFeature ? ["width", "height"] : normFeatureName === "custom frameout" ? ["width", "length", "height"] : isCustomFrameoutFeature ? ["width", "height"] : isAnchorPackageFeature ? ["width", "length"] : undefined} singleValueDimensions={(isWindowFeature || (isCustomFrameoutFeature && normFeatureName !== "custom frameout")) ? ["width", "height"] : []} regions={regions} enableRegions={isCustomFrameoutFeature || isConnectionFeeFeature || isOtherFeesFeature || isPanelFeature} regionPredicate={isOtherFeesFeature ? (o) => /connection/i.test(String(o?.name ?? "")) : null} dimensionsBeforePrice={isCustomFrameoutFeature} nameLabel={normFeatureName === "custom frameout" ? "Width Tag" : "Option Name"} showWallLocation={normFeatureName === "custom frameout"} hideName={isAnchorPackageFeature} featureName={feature.name} onRefresh={async () => setOptions(await loadOptions(feature.feature_id))} />}
+            {!["MATRIX", "PANEL", "RATE", "COLOR", "PER_ITEM"].includes(feature.pricing_type) && !isRollupDoorFeature && !isDoorFeature && <OptionsEditor featureId={feature.feature_id} options={options} isMultiplier={isRoofPitchFeature || isRoofOverhangFeature} allowedDimensions={(isInstallationSurfaceFeature || isConcreteSealantFeature || isInsulationMaterialFeature || isColoredScrewsFeature || isFrameGaugeFeature || isOtherFeesFeature || isTrussesFeature || isGutterDownspoutFeature) ? [] : isRoofOverhangFeature ? ["width", "length"] : isWindowFeature ? ["width", "height"] : normFeatureName === "custom frameout" ? ["width", "length", "height"] : isCustomFrameoutFeature ? ["width", "height"] : isAnchorPackageFeature ? ["width", "length"] : undefined} singleValueDimensions={(isWindowFeature || (isCustomFrameoutFeature && normFeatureName !== "custom frameout")) ? ["width", "height"] : []} regions={regions} enableRegions={isCustomFrameoutFeature || isConnectionFeeFeature || isOtherFeesFeature || isPanelFeature || isWindowFeature} regionPredicate={isOtherFeesFeature ? (o) => /connection/i.test(String(o?.name ?? "")) : null} dimensionsBeforePrice={isCustomFrameoutFeature} nameLabel={normFeatureName === "custom frameout" ? "Width Tag" : "Option Name"} showWallLocation={normFeatureName === "custom frameout"} hideName={isAnchorPackageFeature} featureName={feature.name} onRefresh={async () => setOptions(await loadOptions(feature.feature_id))} />}
           </>
         )}
       </div>
@@ -545,7 +545,7 @@ function RoofStyleMatrixTable({ featureId, prices, regions, onRefresh }) {
   const [viewRow, setViewRow] = useState(null);
 
   const [addForm, setAddForm] = useState({
-    roof_stye: "",
+    roof_stye: ROOF_STYLE_OPTIONS[0],
     width: "", length: "", width_max: "", length_max: "", base_price: "", selectedRegionIds: [],
   });
   const [editForm, setEditForm] = useState({
@@ -611,7 +611,7 @@ function RoofStyleMatrixTable({ featureId, prices, regions, onRefresh }) {
 
       toastSuccess("Price added");
       setAddForm({
-        roof_stye: "",
+        roof_stye: ROOF_STYLE_OPTIONS[0],
         width: "", length: "", width_max: "", length_max: "", base_price: "", selectedRegionIds: [],
       });
       setAddOpen(false);
@@ -875,7 +875,7 @@ function RoofStyleMatrixTable({ featureId, prices, regions, onRefresh }) {
                       }));
                     }}
                   />
-                  <span className="form-check-label">{r.name} ({r.state_code})</span>
+                  <span className="form-check-label">{r.state_code}</span>
                 </label>
               ))}
             </div>
