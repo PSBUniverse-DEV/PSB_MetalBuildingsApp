@@ -597,7 +597,7 @@ export default function FloorPlanSvg({
 
         {/* Openings schedule — tag, item and size (footer row, right, small type) */}
         {schedule.length > 0 && (
-          <g fontFamily={FP_FONT} fill="#222222">
+          <g fontFamily={FP_FONT} fill="#222222" data-pdf="schedule">
             <text x={vbX1 - 10 * k} y={footY} textAnchor="end"
               fontSize={SCHED_TITLE} fontWeight={700}>OPENINGS</text>
             {schedule.map((o, i) => (
@@ -611,11 +611,11 @@ export default function FloorPlanSvg({
 
         {/* Scale key: one grid square = 1'-0" (footer row, left) */}
         {!hideScaleKey && (
-          <>
+          <g data-pdf="scale-key">
             <rect x={vbX0 + 12 * k} y={footY - FP_U * 0.8} width={FP_U} height={FP_U} fill="#ffffff" stroke="#8f8f8f" strokeWidth={0.8} />
             <text x={vbX0 + 12 * k + FP_U + 6 * k} y={footY - FP_U * 0.3} dominantBaseline="middle"
               fontSize={SCHED_TEXT} fill="#222222" fontFamily={FP_FONT}>{"= 1'-0\""}</text>
-          </>
+          </g>
         )}
         </g>
       </svg>

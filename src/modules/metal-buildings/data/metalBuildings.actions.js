@@ -487,12 +487,13 @@ export async function deleteFeature(featureId) {
 
 export async function loadMatrixPrices(featureId) {
   const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
+  // Paged: a feature can have more than 1,000 price rows.
+  const data = await fetchAllRows(() => supabase
     .from("metal_m_feature_matrix_price")
     .select("*, metal_s_style(name), metal_s_framing(framing_name)")
     .eq("feature_id", featureId)
-    .eq("is_active", true);
-  if (error) throw new Error(error.message);
+    .eq("is_active", true)
+    .order("matrix_price_id", { ascending: true }));
   return (data ?? []).map((row) => ({
     ...row,
     style_name: row.metal_s_style?.name ?? "—",

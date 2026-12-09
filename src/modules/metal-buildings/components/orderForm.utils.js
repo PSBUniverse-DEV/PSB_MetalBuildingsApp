@@ -13,7 +13,7 @@
 import { parseOpening } from "../data/openings";
 import { isLeanToWithStorage } from "../data/leanToStorage";
 
-const ORDER_FORM_COMPANY = {
+export const ORDER_FORM_COMPANY = {
   name: "Premium Steel Buildings, Inc.",
   street: "1810 Troy Avenue",
   cityStateZip: "New Castle, IN 47362",
@@ -134,7 +134,7 @@ function toAdjustmentItem(row) {
 // " Lean" so "Lean-To Openings" never matches.
 const LEANTO_SECTION_RE = / Lean$/;
 
-function formatOrderDate(date) {
+export function formatOrderDate(date) {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 

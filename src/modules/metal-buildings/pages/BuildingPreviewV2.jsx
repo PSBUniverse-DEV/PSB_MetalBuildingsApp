@@ -13,7 +13,8 @@ import { WalkInDoor, PrehungExteriorDoor, PrehungLightDoor, SteelDoor, RollupDoo
 import { getStyleProfile } from "../data/styleProfiles";
 import { parseOpening } from "../data/openings";
 import FloorPlanSvg, { isEnclosedWall } from "../components/FloorPlanSvg";
-import { buildLegendEntries } from "../components/orderForm.utils";
+import { buildLegendEntries, ORDER_FORM_COMPANY } from "../components/orderForm.utils";
+import { Modal, Button } from "@/shared/components/ui";
 import "../components/orderForm.css"; // legend styles shared with the printed floor plan
 import { getLeanToStorageDepthFt, isLeanToWithStorage } from "../data/leanToStorage";
 import { createWallSidingTexture, WALL_RIB_TILE } from "../3d/shared/wallRibTexture";
@@ -268,6 +269,8 @@ export default function BuildingPreview({
   // carried by outer posts (Loafing Shed).
   roofExtension = 0,
   onCaptureReady = null,
+  // Title printed at the top of each page of the perspective PDF.
+  pdfTitle = "",
   // Opening interaction (ConfiguratorViewV1): drag-to-move + selection for
   // dimension callouts. Omitted → openings render statically (V2 unchanged).
   onMoveOpening = null, onSelectOpening = null, selectedOpening = null,
@@ -410,6 +413,243 @@ export default function BuildingPreview({
   // TopViewFloorPlan) — non-null only while the floor-plan overlay is
   // mounted, so the viewer's zoom UI routes to the plan in Top View.
   const planApiRef = useRef(null);
+  // Perspective PDF: ViewCaptureBridge fills this with its captureViews().
+  const perspectiveCaptureRef = useRef(null);
+  // Download PDF modal: optional customer name printed in the PDF header.
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [pdfCustomerName, setPdfCustomerName] = useState("");
+  const [pdfBusy, setPdfBusy] = useState(false);
+  // Hidden drafting floor plan (rendered below) — rasterized for the PDF.
+  const pdfPlanSvgRef = useRef(null);
+  const floorPlanToPng = useCallback(async () => {
+    const svg = pdfPlanSvgRef.current;
+    const vb = svg?.viewBox?.baseVal;
+    if (!svg || !vb || !vb.width || !vb.height) return null;
+    const pxW = 2000;
+    const pxH = Math.round(pxW * (vb.height / vb.width));
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("width", String(pxW));
+    clone.setAttribute("height", String(pxH));
+    clone.removeAttribute("style");
+    // The Openings schedule and the scale key move into the PDF's boxes:
+    // read the schedule lines (first <text> is the "OPENINGS" title), then
+    // remove both from the drawing image.
+    const schedGroup = clone.querySelector('[data-pdf="schedule"]');
+    const schedule = schedGroup
+      ? Array.from(schedGroup.querySelectorAll("text")).slice(1).map((t) => t.textContent ?? "")
+      : [];
+    schedGroup?.remove();
+    clone.querySelector('[data-pdf="scale-key"]')?.remove();
+    const markup = new XMLSerializer().serializeToString(clone);
+    const img = new Image();
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = pxW;
+    canvas.height = pxH;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, pxW, pxH);
+    ctx.drawImage(img, 0, 0, pxW, pxH);
+    return { image: canvas.toDataURL("image/png"), schedule };
+  }, []);
+
+  const downloadPerspectivePdf = useCallback(async (customerName = "") => {
+    // Same 5 views as the Order Form's Building Images page.
+    const shots = perspectiveCaptureRef.current?.();
+    if (!shots?.length) return;
+    let plan = null;
+    try { plan = await floorPlanToPng(); } catch { plan = null; }
+    // Same entries as Top View / the Order Form legend (only symbols in use).
+    // Scale key as the last legend row (as in Top View).
+    const legend = [...buildLegendEntries({ walls, openings, leantos: allLeantos }), { symbol: "scale", label: "= 1'-0\"" }];
+    const raw = plan?.image ? [...shots, { caption: "Floor Plan", image: plan.image, legend, schedule: plan.schedule }] : shots;
+    // Remove the empty background around each picture so it can be centered.
+    const pages = await Promise.all(raw.map(async (s) => {
+      try { return { ...s, image: await trimImageWhitespace(s.image) }; } catch { return s; }
+    }));
+
+    const { jsPDF } = await import("jspdf");
+    const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "letter" });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 36;
+    const pad = 8;
+    const boxW = pageW - margin * 2;
+
+    // Order Form header: logo (459×249) + optional customer name under it,
+    // company block on the right, gray rule under both.
+    let logo = null;
+    try {
+      const blob = await (await fetch(WATERMARK_LOGO_URL)).blob();
+      logo = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    } catch { logo = null; }
+    const logoW = 120;
+    const logoH = logoW * (249 / 459);
+    const topMargin = 16; // smaller gap above the logo than the side margins
+    const subtitleY = topMargin + logoH + 12;
+    const ruleY = subtitleY + 9;
+    const company = ORDER_FORM_COMPANY;
+    const companyLines = [company.street, company.cityStateZip, company.phone, company.email];
+
+    const titleY = ruleY + 20;
+    const captionY = ruleY + 38;
+    const top = ruleY + 48;
+    const bottomMargin = 20;
+    const boxH = pageH - bottomMargin - top;
+
+    pages.forEach((shot, i) => {
+      if (i > 0) doc.addPage();
+
+      // ── Header (same as the Order Form) ──
+      if (logo) doc.addImage(logo, "PNG", margin, topMargin, logoW, logoH, undefined, "FAST");
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      doc.setTextColor(0);
+      if (customerName) {
+        doc.setFontSize(10);
+        doc.text(`Customer: ${customerName}`, margin, subtitleY);
+      }
+
+      const rightX = pageW - margin;
+      const lineH = 13;
+      // Bottom-aligned with the subtitle: email on the last line.
+      const firstLineY = subtitleY - lineH * companyLines.length;
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(11);
+      doc.text(company.name, rightX, firstLineY, { align: "right" });
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(10);
+      companyLines.forEach((line, n) => {
+        doc.text(line, rightX, firstLineY + lineH * (n + 1), { align: "right" });
+      });
+
+      doc.setDrawColor(150);
+      doc.setLineWidth(1);
+      doc.line(margin, ruleY, pageW - margin, ruleY);
+
+      // ── Building title + page number ──
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(13);
+      doc.text(pdfTitle || "Building Views", margin, titleY);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      doc.text(`Page ${i + 1} of ${pages.length}`, rightX, titleY, { align: "right" });
+
+      // ── Caption ──
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(12);
+      doc.text(shot.caption, margin, captionY);
+      doc.setFont("helvetica", "normal");
+
+      // ── Picture placement area (whole content area by default) ──
+      const props = doc.getImageProperties(shot.image);
+      const isPlan = !!shot.legend?.length;
+      const imgPad = isPlan ? 0 : pad; // floor plan: no inner padding
+      const fitScale = (aw, ah) => Math.min((aw - imgPad * 2) / props.width, (ah - imgPad * 2) / props.height);
+      let area = { x: margin, w: boxW, h: boxH };
+
+      // ── Floor plan: Symbol Legend + Openings boxes, laid out either as a
+      //    right column (stacked) or a row below (side by side) — whichever
+      //    leaves the bigger plan ──
+      if (isPlan) {
+        const colW = 270;
+        const gap = 12;
+        const titleH = 12;
+        const rowH = 12;
+        const legRows = Math.ceil(shot.legend.length / 2);
+        const schedRows = shot.schedule?.length ?? 0;
+        const legH = titleH + legRows * rowH + 6;
+        const schedH = schedRows ? titleH + schedRows * rowH + 6 : 0;
+        const stackH = legH + (schedRows ? gap + schedH : 0);
+        const rowFrameH = Math.max(legH, schedH);
+
+        const sideScale = stackH <= boxH ? fitScale(boxW - colW - gap, boxH) : 0;
+        const belowScale = fitScale(boxW, boxH - rowFrameH - gap);
+        const useSide = sideScale >= belowScale;
+
+        const drawFrame = (x, y, w, h, title) => {
+          doc.setDrawColor(0);
+          doc.setLineWidth(1);
+          doc.rect(x, y, w, h);
+          doc.setFillColor(0);
+          doc.rect(x, y, w, titleH, "F");
+          doc.setTextColor(255);
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(7.5);
+          doc.text(title, x + 5, y + 8.5);
+          doc.setTextColor(0);
+        };
+        const rowY = (y, n) => y + titleH + 3 + n * rowH + rowH / 2;
+        const drawLegend = (x, y, h) => {
+          drawFrame(x, y, colW, h, "SYMBOL LEGEND");
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(7.5);
+          shot.legend.forEach((entry, n) => {
+            const cx = x + 5 + (n % 2) * (colW / 2);
+            const cy = rowY(y, Math.floor(n / 2));
+            drawLegendSwatch(doc, entry.symbol, cx, cy);
+            doc.text(entry.label, cx + 24, cy + 2.5);
+          });
+        };
+        const drawSchedule = (x, y, h) => {
+          drawFrame(x, y, colW, h, "OPENINGS");
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(7.5);
+          shot.schedule.forEach((line, n) => {
+            const fitted = doc.splitTextToSize(line, colW - 10)[0] ?? line;
+            doc.text(fitted, x + 5, rowY(y, n) + 2.5);
+          });
+        };
+
+        const colX = margin + boxW - colW;
+        if (useSide) {
+          // Right column, bottom-aligned: Legend above Openings.
+          const y0 = top + boxH - stackH;
+          drawLegend(colX, y0, legH);
+          if (schedRows) drawSchedule(colX, y0 + legH + gap, schedH);
+          area = { x: margin, w: boxW - colW - gap, h: boxH };
+        } else {
+          // Row below, same height and top edge: Legend left, Openings right.
+          const y0 = top + boxH - rowFrameH;
+          drawLegend(margin, y0, rowFrameH);
+          if (schedRows) drawSchedule(colX, y0, rowFrameH);
+          area = { x: margin, w: boxW, h: boxH - rowFrameH - gap };
+        }
+        doc.setFont("helvetica", "normal");
+      }
+
+      // ── Picture centered (both ways) in its area — no box ──
+      const scale = fitScale(area.w, area.h);
+      const w = props.width * scale;
+      const h = props.height * scale;
+      doc.addImage(shot.image, "PNG", area.x + (area.w - w) / 2, top + (area.h - h) / 2, w, h, undefined, "FAST");
+    });
+    // psb_buildingview_<customer>_<YYYYMMDD_HHMMSS>.pdf (customer part skipped
+    // when blank; characters not allowed in file names become "_").
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}_${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+    const customerPart = String(customerName ?? "")
+      .trim()
+      .replace(/[^A-Za-z0-9-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    doc.save(`psb_buildingview_${customerPart ? `${customerPart}_` : ""}${stamp}.pdf`);
+  }, [pdfTitle, floorPlanToPng, walls, openings, allLeantos]);
+  const confirmPdfDownload = async () => {
+    setPdfBusy(true);
+    try {
+      await downloadPerspectivePdf(pdfCustomerName.trim());
+      setPdfModalOpen(false);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
   const histRef = useRef({ stack: [], index: -1 });
   const [hist, setHist] = useState({ stack: [], index: -1 });
   // Display toggles consumed by the scene (shadows / labels / watermark) and
@@ -536,7 +776,7 @@ export default function BuildingPreview({
         </group>
         {/* Outside the mirror so the logo text reads correctly. */}
         {display.watermark && <FloorWatermark footprint={viewFootprint} maxDim={maxDim} />}
-        <ViewCaptureBridge onCaptureReady={onCaptureReady} grid={grid} maxDim={maxDim} bounds={captureBounds} />
+        <ViewCaptureBridge onCaptureReady={onCaptureReady} captureRef={perspectiveCaptureRef} grid={grid} maxDim={maxDim} bounds={captureBounds} />
       </Canvas>
 
       {/* Top View — flat floor-plan overlay (idea-room mock) covering the
@@ -552,6 +792,43 @@ export default function BuildingPreview({
         />
       )}
 
+      {/* Hidden drafting floor plan — only rasterized into the building views PDF. */}
+      <div aria-hidden="true" style={{ position: "absolute", left: 0, top: 0, width: 1, height: 1, overflow: "hidden", visibility: "hidden", pointerEvents: "none" }}>
+        <FloorPlanSvg
+          svgRef={pdfPlanSvgRef}
+          widthFt={grid.w / SCALE}
+          lengthFt={grid.l / SCALE}
+          walls={walls}
+          openings={openings}
+          leantos={allLeantos}
+          drafting
+        />
+      </div>
+
+      {/* Download PDF — optional customer name for the PDF header */}
+      <Modal
+        title="Download PDF"
+        show={pdfModalOpen}
+        onHide={() => { if (!pdfBusy) setPdfModalOpen(false); }}
+        footer={(
+          <>
+            <Button size="sm" variant="secondary" onClick={() => setPdfModalOpen(false)} disabled={pdfBusy}>Cancel</Button>
+            <Button size="sm" onClick={confirmPdfDownload} loading={pdfBusy}>Download PDF</Button>
+          </>
+        )}
+      >
+        <label className="form-label small mb-1" htmlFor="pdf-customer-name">Customer Name</label>
+        <input
+          id="pdf-customer-name"
+          className="form-control form-control-sm"
+          value={pdfCustomerName}
+          autoFocus
+          placeholder="Optional"
+          onChange={(e) => setPdfCustomerName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && !pdfBusy) confirmPdfDownload(); }}
+        />
+      </Modal>
+
       {/* Floating viewer toolbar with flowing flyout panels */}
       <ViewerToolbar
         apiRef={apiRef}
@@ -562,6 +839,7 @@ export default function BuildingPreview({
         display={display}
         setDisplay={setDisplay}
         onViewModeChange={setViewMode}
+        onDownloadPdf={() => setPdfModalOpen(true)}
       />
 
       {/* Top-left 3D / Top View segmented toggle (reference design) */}
@@ -583,16 +861,104 @@ export default function BuildingPreview({
 // Captured views: the building may fill this fraction of the frame on its
 // tighter axis; CAPTURE_PAD (scene units) is added around the footprint for
 // roof overhangs / trims.
+// Building views PDF: crop a PNG data URL to its content. Pixels that match
+// the top-left (background) color within `tol` are treated as empty. If the
+// background isn't plain (e.g. the Backyard photo), the picture is kept as is.
+// Building views PDF: one Symbol Legend swatch at (x, centered on cy), in pt.
+// Mirrors the .pof-legend-swatch--* styles in components/orderForm.css.
+function drawLegendSwatch(doc, symbol, x, cy) {
+  doc.setLineDashPattern([], 0);
+  switch (symbol) {
+    case "enclosed-wall":
+      doc.setFillColor(0);
+      doc.rect(x, cy - 2, 20, 4, "F");
+      break;
+    case "open-wall":
+      doc.setDrawColor(0);
+      doc.setLineWidth(2.2);
+      doc.setLineDashPattern([2, 2], 0);
+      doc.line(x, cy, x + 20, cy);
+      doc.setLineDashPattern([], 0);
+      break;
+    case "door":
+    case "rollup":
+      doc.setDrawColor(51);
+      doc.setFillColor(247);
+      doc.setLineWidth(0.75);
+      doc.rect(x, cy - 3, symbol === "rollup" ? 17 : 8, 6, "FD");
+      break;
+    case "window":
+      doc.setDrawColor(51);
+      doc.setLineWidth(0.75);
+      doc.line(x, cy - 2.25, x + 20, cy - 2.25);
+      doc.line(x, cy + 2.25, x + 20, cy + 2.25);
+      break;
+    case "scale": // one grid square
+      doc.setDrawColor(143);
+      doc.setFillColor(255);
+      doc.setLineWidth(0.75);
+      doc.rect(x, cy - 4.5, 9, 9, "FD");
+      break;
+    default: // vent / frameout: single line
+      doc.setDrawColor(51);
+      doc.setLineWidth(1.1);
+      doc.line(x, cy, x + 20, cy);
+  }
+}
+
+async function trimImageWhitespace(dataUrl, { tol = 18, margin = 12 } = {}) {
+  const img = new Image();
+  img.src = dataUrl;
+  await img.decode();
+  const W = img.naturalWidth;
+  const H = img.naturalHeight;
+  if (!W || !H) return dataUrl;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  const px = ctx.getImageData(0, 0, W, H).data;
+  const [r0, g0, b0] = [px[0], px[1], px[2]];
+  let minX = W, minY = H, maxX = -1, maxY = -1;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      if (Math.abs(px[i] - r0) > tol || Math.abs(px[i + 1] - g0) > tol || Math.abs(px[i + 2] - b0) > tol) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return dataUrl; // nothing drawn
+  minX = Math.max(0, minX - margin);
+  minY = Math.max(0, minY - margin);
+  maxX = Math.min(W - 1, maxX + margin);
+  maxY = Math.min(H - 1, maxY + margin);
+  const cw = maxX - minX + 1;
+  const ch = maxY - minY + 1;
+  if (cw >= W * 0.98 && ch >= H * 0.98) return dataUrl; // no plain background
+  const out = document.createElement("canvas");
+  out.width = cw;
+  out.height = ch;
+  out.getContext("2d").drawImage(canvas, minX, minY, cw, ch, 0, 0, cw, ch);
+  return out.toDataURL("image/png");
+}
+
 const CAPTURE_FILL = 0.9;
 const CAPTURE_PAD = 0.25;
 
-function ViewCaptureBridge({ onCaptureReady, grid, maxDim, bounds = null }) {
+function ViewCaptureBridge({ onCaptureReady, captureRef = null, grid, maxDim, bounds = null }) {
   const { camera, gl, scene } = useThree();
 
   useEffect(() => {
-    if (!onCaptureReady) return;
+    if (!onCaptureReady && !captureRef) return;
 
-    const captureViews = () => {
+    // customViews: optional [{ caption, dir }]; omitted → the default 5 views
+    // (Order Form Building Images and the building views PDF).
+    const captureViews = (customViews = null) => {
       const { h } = grid;
       const b = bounds ?? { minX: -maxDim / 2, maxX: maxDim / 2, minZ: -maxDim / 2, maxZ: maxDim / 2, maxY: h };
       const minX = b.minX - CAPTURE_PAD, maxX = b.maxX + CAPTURE_PAD;
@@ -622,7 +988,7 @@ function ViewCaptureBridge({ onCaptureReady, grid, maxDim, bounds = null }) {
         return lookTarget.clone().addScaledVector(dir, dist);
       };
       // Same angles as before (front = -z, back = +z, left/right mirrored).
-      const views = [
+      const views = customViews ?? [
         { caption: "Perspective View", dir: [0.9, 0.7, 0.8] },
         { caption: "Front", dir: [0, 0.5, -1] },
         { caption: "Left Side", dir: [MIRROR_X * -1, 0.5, 0] },
@@ -651,8 +1017,9 @@ function ViewCaptureBridge({ onCaptureReady, grid, maxDim, bounds = null }) {
       return captured;
     };
 
-    onCaptureReady(captureViews);
-  }, [onCaptureReady, camera, gl, scene, grid, maxDim, bounds]);
+    onCaptureReady?.(captureViews);
+    if (captureRef) captureRef.current = captureViews;
+  }, [onCaptureReady, captureRef, camera, gl, scene, grid, maxDim, bounds]);
 
   return null;
 }
@@ -4668,7 +5035,7 @@ const VP_LABEL = {
   textTransform: "uppercase", letterSpacing: 0.4,
 };
 
-function ViewerToolbar({ apiRef, hist, onUndo, onRedo, onJump, display, setDisplay, onViewModeChange }) {
+function ViewerToolbar({ apiRef, hist, onUndo, onRedo, onJump, display, setDisplay, onViewModeChange, onDownloadPdf }) {
   const rootRef = useRef(null);
   const [open, setOpen] = useState(null); // { panel, anchorIdx } | null
   const [status, setStatus] = useState("");
@@ -4936,6 +5303,7 @@ function ViewerToolbar({ apiRef, hist, onUndo, onRedo, onJump, display, setDispl
       case "zoomOut": api?.zoomBy(1 / 1.2); break;
       case "undo": onUndo(); break;
       case "redo": onRedo(); break;
+      case "pdf": onDownloadPdf?.(); break;
       default: break;
     }
   };
@@ -4945,6 +5313,7 @@ function ViewerToolbar({ apiRef, hist, onUndo, onRedo, onJump, display, setDispl
   const buttons = [
     { action: "reset", panel: "views", icon: "rotate", title: "Views & reset" },
     { panel: "capture", icon: "image", title: "Save image" },
+    { action: "pdf", icon: "file-pdf", title: "Download perspective PDF" },
     { action: "rotL", panel: "rotate", icon: "rotate-left", title: "Rotate left" },
     { action: "rotR", panel: "rotate", icon: "rotate-right", title: "Rotate right" },
     { action: "zoomIn", panel: "zoom", icon: "magnifying-glass-plus", title: "Zoom in" },
@@ -4982,7 +5351,7 @@ function ViewerToolbar({ apiRef, hist, onUndo, onRedo, onJump, display, setDispl
                 }}
                 onMouseEnter={(e) => { if (!b.disabled && !isOpen && !b.highlight) e.currentTarget.style.background = "#f4f4f4"; }}
                 onMouseLeave={(e) => { if (!isOpen && !b.highlight) e.currentTarget.style.background = "transparent"; }}
-                onClick={() => { runQuickAction(b.action); toggle(b.panel, i); }}
+                onClick={() => { runQuickAction(b.action); if (b.panel) toggle(b.panel, i); else setOpen(null); }}
               >
                 <AppIcon icon={b.icon} />
               </button>

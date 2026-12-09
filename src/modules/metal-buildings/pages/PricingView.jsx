@@ -793,8 +793,17 @@ function RoofStyleMatrixTable({ featureId, prices, regions, onRefresh }) {
     { key: "delete-price", label: "Delete", type: "danger", icon: "trash", visible: (r) => editingId !== r.matrix_price_id, confirm: true, confirmMessage: (r) => `Delete roof style row "${roofStyleRowLabel(r)}"? This cannot be undone.`, onClick: (r) => handleDelete(r), disabled: saving },
   ], [editingId, saving, handleStartEdit, handleSave, handleCancel, handleDelete]);
 
+  // Range text for the filters only (hyphen, so typing "0-12" or "36" matches).
+  const roofStyleRows = useMemo(() => prices.map((row) => ({
+    ...row,
+    width_range: `${row.width ?? ""}-${row.width_max ?? ""}`,
+    length_range: `${row.length ?? ""}-${row.length_max ?? ""}`,
+  })), [prices]);
+
   const filterConfig = useMemo(() => createFilterConfig([
     { key: "roof_stye", label: "Roof Style", type: TABLE_FILTER_TYPES.SELECT, options: ROOF_STYLE_OPTIONS.map((value) => ({ label: value, value })) },
+    { key: "width_range", label: "Width Range", type: TABLE_FILTER_TYPES.TEXT },
+    { key: "length_range", label: "Length Range", type: TABLE_FILTER_TYPES.TEXT },
     { key: "base_price", label: "Base Price", type: TABLE_FILTER_TYPES.TEXT },
   ]), []);
 
@@ -803,7 +812,7 @@ function RoofStyleMatrixTable({ featureId, prices, regions, onRefresh }) {
       
       <TableZ
         columns={roofStyleColumns}
-        data={prices}
+        data={roofStyleRows}
         rowIdKey="matrix_price_id"
         actions={roofStyleActions}
         filterConfig={filterConfig}
@@ -1333,7 +1342,7 @@ function MatrixTable({ featureId, prices, styles, regions, framings, onRefresh, 
         feature_id: featureId,
         ...(isLeanFeature
           ? { style_id: null, roof_stye: addForm.roof_stye.trim() }
-          : { style_id: addForm.style_id ? parseInt(addForm.style_id) : null }),
+          : { style_id: addForm.style_id ? parseInt(addForm.style_id) : null, roof_stye: addForm.roof_stye.trim() || null }),
         width: addForm.width ? parseInt(addForm.width) : null,
         length: addForm.length ? parseInt(addForm.length) : null,
         height: addForm.height ? parseInt(addForm.height) : null,
@@ -1392,7 +1401,7 @@ function MatrixTable({ featureId, prices, styles, regions, framings, onRefresh, 
         feature_id: featureId,
         ...(isLeanFeature
           ? { style_id: null, roof_stye: editForm.roof_stye.trim() }
-          : { style_id: editForm.style_id ? parseInt(editForm.style_id) : null }),
+          : { style_id: editForm.style_id ? parseInt(editForm.style_id) : null, roof_stye: editForm.roof_stye.trim() || null }),
         width: editForm.width ? parseInt(editForm.width) : null,
         length: editForm.length ? parseInt(editForm.length) : null,
         height: editForm.height ? parseInt(editForm.height) : null,
@@ -1468,6 +1477,15 @@ function MatrixTable({ featureId, prices, styles, regions, framings, onRefresh, 
         : row.style_name,
     },
     ...(!isLeanFeature ? [{
+      key: "roof_stye", label: "Roof Style", width: 140, sortable: true,
+      render: (row) => editingId === row.matrix_price_id
+        ? <select className="form-select form-select-sm" value={editForm.roof_stye ?? ""} onChange={(e) => setEditForm((p) => ({ ...p, roof_stye: e.target.value }))}>
+            <option value="">—</option>
+            {roofStyleOptions(editForm.roof_stye).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+          </select>
+        : (row.roof_stye || "—"),
+    }] : []),
+    ...(!isLeanFeature ? [{
       key: "framing_name", label: "Framing", width: 150, sortable: true,
       render: (row) => editingId === row.matrix_price_id
         ? <select className="form-select form-select-sm" value={editForm.framing ?? ""} onChange={(e) => setEditForm((p) => ({ ...p, framing: e.target.value }))}>
@@ -1530,10 +1548,10 @@ function MatrixTable({ featureId, prices, styles, regions, framings, onRefresh, 
         if (selected.size === 0) return <span className="text-muted small">All regions</span>;
         return (
           <div className="d-flex flex-wrap gap-1">
-            {[...selected].map((rid) => {
-              const reg = regions.find((r) => r.region_id === rid);
-              return <Badge key={rid} variant="info" className="small">{reg?.state_code ?? rid}</Badge>;
-            })}
+            {[...selected]
+              .map((rid) => ({ rid, code: String(regions.find((r) => r.region_id === rid)?.state_code ?? rid) }))
+              .sort((a, b) => a.code.localeCompare(b.code))
+              .map(({ rid, code }) => <Badge key={rid} variant="info" className="small">{code}</Badge>)}
           </div>
         );
       },
@@ -1558,6 +1576,7 @@ function MatrixTable({ featureId, prices, styles, regions, framings, onRefresh, 
     { key: "base_price", label: "Price", type: TABLE_FILTER_TYPES.TEXT },
   ] : [
     { key: "style_name", label: "Style", type: TABLE_FILTER_TYPES.SELECT, options: styleFilterOptions },
+    { key: "roof_stye", label: "Roof Style", type: TABLE_FILTER_TYPES.SELECT, options: ROOF_STYLE_OPTIONS.map((value) => ({ label: value, value })) },
     { key: "framing", label: "Framing", type: TABLE_FILTER_TYPES.SELECT, options: (framings ?? []).map((f) => ({ label: f.framing_name, value: String(f.id) })) },
     { key: "width", label: "Width", type: TABLE_FILTER_TYPES.TEXT },
     { key: "length", label: "Length", type: TABLE_FILTER_TYPES.TEXT },
@@ -1627,6 +1646,13 @@ function MatrixTable({ featureId, prices, styles, regions, framings, onRefresh, 
                   {(framings ?? []).map((f) => <option key={f.id} value={String(f.id)}>{f.framing_name}</option>)}
                 </select>
               </div>
+              <div className="col-3">
+                <label className="form-label small mb-1">Roof Style</label>
+                <select className="form-select form-select-sm" value={addForm.roof_stye} onChange={(e) => setAddForm({ ...addForm, roof_stye: e.target.value })}>
+                  <option value="">—</option>
+                  {roofStyleOptions(addForm.roof_stye).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                </select>
+              </div>
             </div>
           )}
           <br/>
@@ -1672,6 +1698,7 @@ function MatrixTable({ featureId, prices, styles, regions, framings, onRefresh, 
         ] : [
           { label: "Style", value: viewRow.style_name ?? "—" },
           { label: "Framing", value: viewRow.framing_name ?? "—" },
+          { label: "Roof Style", value: viewRow.roof_stye || "—" },
           { label: "Width", value: viewRow.width ?? "—" },
           { label: "Length", value: viewRow.length ?? "—" },
           { label: "Base Price", value: formatCurrency(viewRow.base_price) },

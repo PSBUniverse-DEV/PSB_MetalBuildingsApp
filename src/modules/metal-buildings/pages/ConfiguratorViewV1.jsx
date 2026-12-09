@@ -1032,7 +1032,10 @@ export default function ConfiguratorView({ data }) {
     : null;
   // Leg Height dropdown label: "12'" — or for the Loafing Shed "12'x9'", each
   // option showing its own low side (same rule as loafingLowEave).
-  const legHeightLabel = (v) => (isLoafingShed
+  // Free Standing Lean To: "9'x7'" — the low side is always 2' below the high side.
+  const legHeightLabel = (v) => (isFreeStandingLeanto
+    ? `${v}'x${Math.max(1, v - 2)}'`
+    : isLoafingShed
     ? `${v}'x${Math.max(4, Math.round(v - width * (getStyleProfile(resolveStyleKey(selectedStyle))?.rendering?.monoSlopePitch ?? 0.25)))}'`
     : `${v}'`);
 
@@ -1069,19 +1072,8 @@ export default function ConfiguratorView({ data }) {
     setWidth(value);
     if (zipCode) loadSnowLoadForZip(zipCode, { quiet: true });
   };
-  // Snap the Front eave onto the offered height list, strictly below the Back.
-  const snapFrontHeight = useCallback((desired, backH) => {
-    const opts = heights.filter((v) => v < backH);
-    if (!opts.length) return Math.max(1, backH - 2);
-    return opts.reduce((best, v) => (Math.abs(v - desired) < Math.abs(best - desired) ? v : best), opts[0]);
-  }, [heights]);
-  const [frontHeight, setFrontHeight] = useState(() => Math.max(4, height - 2));
-  // Front eave must stay strictly below the Back eave (derive-safe).
-  const frontHeightOptions = useMemo(() => heights.filter((v) => v < height), [heights, height]);
-  const effFrontHeight = useMemo(
-    () => (frontHeightOptions.includes(frontHeight) ? frontHeight : snapFrontHeight(Math.max(1, height - 2), height)),
-    [frontHeightOptions, frontHeight, snapFrontHeight, height]
-  );
+  // Free Standing Lean To Front (low) eave: always 2' below the Leg Height (9'x7').
+  const effFrontHeight = Math.max(1, height - 2);
 
   // ─── STYLE-DRIVEN OPTIONS STATE ──────────────────────────
   const DEFAULT_ROOFING = "Vertical";
@@ -2248,9 +2240,6 @@ export default function ConfiguratorView({ data }) {
     setLength(tripleWideLength != null ? tripleWideLength : resolveStyleDefaultDim(selectedStyle?.default_length, lengths, length));
     const newBackHeight = tripleWideHeight != null ? tripleWideHeight : resolveStyleDefaultDim(selectedStyle?.default_height, heights, height);
     setHeight(newBackHeight);
-    // Free Standing Lean To: default the Front (short) eave to Back − 2ft
-    // (the reference 12×20×9×7), snapped to the offered height list.
-    setFrontHeight(snapFrontHeight(Math.max(4, newBackHeight - 2), newBackHeight));
     // Triple Wide: default the roofing/pitch/overhang controls to the garage
     // reference (Vertical, 3/12, 6") using the style profile defaults.
     if (isTripleWideStyle) {
@@ -3313,6 +3302,7 @@ export default function ConfiguratorView({ data }) {
           installationSurface={addOnItems[surfaceFeature?.feature_id]?.description ?? DEFAULT_INSTALLATION_SURFACE}
           roofExtension={roofExtensionFt}
           onCaptureReady={handleCaptureReady}
+          pdfTitle={`${selectedStyle?.name ?? "Building"} (${width}×${length}×${height}${isFreeStandingLeanto ? `×${effFrontHeight}` : loafingLowEave != null ? `×${loafingLowEave}` : ""})`}
           showGrid={false}
         />
 
@@ -3663,30 +3653,27 @@ export default function ConfiguratorView({ data }) {
               </div>
             )}
             <div className="row g-2 mb-3">
-              <div className={isFreeStandingLeanto ? "col-3" : "col-4"}>
+              <div className="col-4">
                 <label className="form-label small mb-0">Width</label>
                 <select className="form-select form-select-sm" value={width}
                   onChange={(e) => handleWidthChange(Number(e.target.value))}>
                   {[...new Set([width, ...widths])].sort((a, b) => a - b).map((w) => <option key={w} value={w}>{w}&apos;</option>)}
                 </select>
               </div>
-              <div className={isFreeStandingLeanto ? "col-3" : "col-4"}>
+              <div className="col-4">
                 <label className="form-label small mb-0">Frame Length</label>
                 <select className="form-select form-select-sm" value={length}
                   onChange={(e) => setLength(Number(e.target.value))}>
                   {[...new Set([length, ...lengths])].sort((a, b) => a - b).map((l) => <option key={l} value={l}>{l}&apos;</option>)}
                 </select>
               </div>
-              <div className={isFreeStandingLeanto ? "col-3" : "col-4"}>
-                <label className="form-label small mb-0">{isFreeStandingLeanto ? "Back Height" : "Leg Height"}</label>
+              <div className="col-4">
+                <label className="form-label small mb-0">Leg Height</label>
                 <select className="form-select form-select-sm" value={height}
                   onChange={(e) => setHeight(Number(e.target.value))}>
                   {[...new Set([height, ...heights])].sort((a, b) => a - b).map((hv) => <option key={hv} value={hv}>{legHeightLabel(hv)}</option>)}
                 </select>
               </div>
-              {isFreeStandingLeanto && (
-                <DimensionSpinner label="Front Height" value={effFrontHeight} options={frontHeightOptions} onChange={setFrontHeight} col="col-3" />
-              )}
             </div>
 
             {/* Per-lean-to sizes — reflected here and editable in Sides & Ends (kept in sync) */}
