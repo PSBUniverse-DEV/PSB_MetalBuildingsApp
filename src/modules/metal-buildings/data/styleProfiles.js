@@ -348,6 +348,11 @@ const PROFILES = {
   // IdeaRoom reference "Free Standing Lean To (12×20×9×7)".
   free_standing_lean_to: {
     label: "Free Standing Lean To",
+    // Reference size 12′ wide × 20′ long × 9′ leg (low side 7′ = leg − 2′).
+    // Overrides the DB style defaults in the configurator.
+    defaultSetup: {
+      size: { width: 12, length: 20, height: 9 },
+    },
     rendering: {
       monoSlope: true,
       kneeBraces: true,

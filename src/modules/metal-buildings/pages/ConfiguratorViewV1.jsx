@@ -982,7 +982,8 @@ export default function ConfiguratorView({ data }) {
   const isTripleWideStyle = String(selectedStyle?.name ?? "").toLowerCase().replace(/\s+/g, " ").trim() === "triple wide";
   // Profile reference sizes that override the DB style defaults: Triple Wide
   // (30×30×10) and Loafing Shed (12×30×12). Names kept for the existing callers.
-  const tripleWideSize = (isTripleWideStyle || resolveStyleKey(selectedStyle) === "loafing_shed")
+  // Free Standing Lean To (12×20×9×7) uses its profile size too.
+  const tripleWideSize = (isTripleWideStyle || resolveStyleKey(selectedStyle) === "loafing_shed" || resolveStyleKey(selectedStyle) === "free_standing_lean_to")
     ? getStyleProfile(resolveStyleKey(selectedStyle)).defaultSetup?.size
     : null;
   const tripleWideWidth = tripleWideSize?.width;
