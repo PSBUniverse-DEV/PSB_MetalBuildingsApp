@@ -1117,8 +1117,12 @@ export default function ConfiguratorView({ data }) {
     setRoofing(DEFAULT_ROOFING);
     // Loafing Shed: Roof Pitch is hidden — keep it on the profile's fixed
     // pitch (3/12) so the estimate/pricing never use a hidden default.
-    const fixedRoofPitch = resolveStyleKey(selectedStyle) === "loafing_shed"
-      ? getStyleProfile("loafing_shed").structureDefaults?.roofPitch ?? null
+    // Free Standing Lean To: same rule — Roof Pitch is hidden and fixed (3/12).
+    const fixedPitchKey = ["loafing_shed", "free_standing_lean_to"].includes(resolveStyleKey(selectedStyle))
+      ? resolveStyleKey(selectedStyle)
+      : null;
+    const fixedRoofPitch = fixedPitchKey
+      ? getStyleProfile(fixedPitchKey).structureDefaults?.roofPitch ?? null
       : null;
     setRoofPitch(fixedRoofPitch ?? getRoofPitchOptionNames(features, options)[0] ?? "");
     setRoofOverhang(buildDefaultRoofOverhangAddOn(features, options, selectedStyle)?.description ?? DEFAULT_ROOF_OVERHANG);
@@ -1368,12 +1372,14 @@ export default function ConfiguratorView({ data }) {
         width,
         length,
         framingId,
+        // Roofing (Vertical / Horizontal) → matrix row roof_stye.
+        roofStyle: roofing,
       });
       if (reqId === basePriceReqRef.current) setRegionBasePriceResult(result);
     } catch (err) {
       if (reqId === basePriceReqRef.current) setRegionBasePriceResult(null);
     }
-  }, [selectedRegion, baseFeatureId, selectedStyleId, width, length]);
+  }, [selectedRegion, baseFeatureId, selectedStyleId, width, length, roofing]);
 
   // ─── FRAMING GAUGE EVENT ─────────────────────────────────
   // Explicit event wiring: selecting a gauge immediately triggers the base
@@ -1783,9 +1789,12 @@ export default function ConfiguratorView({ data }) {
     return 0; // Pricing requires region + style configured
   }, [baseFeature, regionBasePriceResult]);
 
+  // Free Standing Lean To: no separate Roof Style price — its Base Structure
+  // price already depends on the Roofing selection (matrix row roof_stye).
   const roofStyleBasePrice = useMemo(() => {
+    if (isFreeStandingLeanto) return 0;
     return Number(roofStyleBasePriceResult?.base_price ?? 0);
-  }, [roofStyleBasePriceResult]);
+  }, [roofStyleBasePriceResult, isFreeStandingLeanto]);
 
   // Snow Load upcharge — (Base Structure Price + Leg Height Price) × the
   // snow load upcharge rate (width + ZIP snow load tier). 0 without a rate.
@@ -2464,6 +2473,8 @@ export default function ConfiguratorView({ data }) {
     width,
     length,
     height,
+    // Mono-slope low side (Free Standing Lean To / Loafing Shed) → "9'x7'".
+    lowSideHeight: isFreeStandingLeanto ? effFrontHeight : loafingLowEave,
     legHeightPrice,
     basePrice,
     roofStyleBasePrice,
@@ -2528,7 +2539,7 @@ export default function ConfiguratorView({ data }) {
     panelUpgradeScope: showPanelUpgradeScope ? panelUpgradeScope : null,
     // Insulation areas (no price) — listed under the Insulation Material row.
     insulationAreaRows,
-  }), [selectedStyle, width, length, height, legHeightPrice, basePrice, roofStyleBasePrice, wallSelections, panelFeature, panelLocations, panelOptions, panelPricing, panelTypes, wallMode, wallPanelPrices, storageWallPrices, jTrimSelection, colorGroups, colorOptions, colorSelections, addOnItems, features, doorWindowSelections, storageOpenings, storageConfig, doorWindowItems, leantos, leantoBasePrices, leantoStyles, leantoUiOptions, leantoRoofPrices, leantoPitchPrices, leantoConnectionFees, selectedStyleId, selectedRegion, zipCode, zipCity, zipStateCode, subtotal, grandTotal, regionAdjustment, effectiveTaxRate, computedDepositAmount, computedDealerDiscount, customAdjustmentCalc, roofing, roofOverhang, roofOverhangUpcharge, roofPitch, roofPitchUpcharge, effectiveGutterPricing, rainGuttersSelection, guttersSelection, uiDownspoutCount, walls3d, snowLoadUpcharge, snowLoadRate, snowLoad, showPanelUpgradeScope, panelUpgradeScope, insulationAreaRows]);
+  }), [selectedStyle, width, length, height, legHeightPrice, basePrice, roofStyleBasePrice, wallSelections, panelFeature, panelLocations, panelOptions, panelPricing, panelTypes, wallMode, wallPanelPrices, storageWallPrices, jTrimSelection, colorGroups, colorOptions, colorSelections, addOnItems, features, doorWindowSelections, storageOpenings, storageConfig, doorWindowItems, leantos, leantoBasePrices, leantoStyles, leantoUiOptions, leantoRoofPrices, leantoPitchPrices, leantoConnectionFees, selectedStyleId, selectedRegion, zipCode, zipCity, zipStateCode, subtotal, grandTotal, regionAdjustment, effectiveTaxRate, computedDepositAmount, computedDealerDiscount, customAdjustmentCalc, roofing, roofOverhang, roofOverhangUpcharge, roofPitch, roofPitchUpcharge, effectiveGutterPricing, rainGuttersSelection, guttersSelection, uiDownspoutCount, walls3d, snowLoadUpcharge, snowLoadRate, snowLoad, showPanelUpgradeScope, panelUpgradeScope, insulationAreaRows, isFreeStandingLeanto, effFrontHeight, loafingLowEave]);
 
   // ─── WALL PANEL INIT ─────────────────────────────────────
   const [wallSelectionsInited, setWallSelectionsInited] = useState(false);
@@ -3466,8 +3477,8 @@ export default function ConfiguratorView({ data }) {
               </div>
             </div>
 
-            {/* Roof Pitch — hidden for the Loafing Shed (fixed 3/12) */}
-            {!isLoafingShed && (<>
+            {/* Roof Pitch — hidden for the Loafing Shed and Free Standing Lean To (fixed 3/12) */}
+            {!isLoafingShed && !isFreeStandingLeanto && (<>
             <SectionDivider />
             {/* Roof Pitch */}
             <div className="mb-3">

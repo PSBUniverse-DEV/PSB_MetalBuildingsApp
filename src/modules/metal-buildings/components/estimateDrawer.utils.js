@@ -370,6 +370,8 @@ export function buildEstimate(params) {
     roofPitchUpcharge = 0,
     roofStyleBasePrice = 0,
     legHeightPrice = 0,
+    // Mono-slope low side (ft) — Leg Height shows "high'xlow'"; null = single value.
+    lowSideHeight = null,
     // Snow load upcharge (ConfiguratorViewV1): amount, rate label ("5%") and
     // the delivery ZIP's snow load (psf). Row is listed only with a rate label.
     snowLoadUpcharge = 0,
@@ -389,7 +391,9 @@ export function buildEstimate(params) {
   } = params;
 
   const styleName = selectedStyle?.name ?? 'Structure';
-  const title = `${styleName} (${width}×${length}×${height})`;
+  const hasLowSide = lowSideHeight != null && lowSideHeight !== "";
+  const title = `${styleName} (${width}×${length}×${height}${hasLowSide ? `×${lowSideHeight}` : ""})`;
+  const legHeightText = hasLowSide ? `${height}'x${lowSideHeight}'` : `${height}'`;
 
   const roofingLabel = roofing === 'Horizontal' ? 'A-Frame Horizontal' : 'A-Frame Vertical';
 
@@ -447,7 +451,7 @@ export function buildEstimate(params) {
   if (structuralAddonByLabel["Gauge"]) structureItems.push(structuralAddonByLabel["Gauge"]);
   if (structuralAddonByLabel["Brace"]) structureItems.push(structuralAddonByLabel["Brace"]);
   if (structuralAddonByLabel["Engineer Certified"]) structureItems.push(structuralAddonByLabel["Engineer Certified"]);
-  structureItems.push({ label: 'Leg Height', value: `${height}'`, price: Number(legHeightPrice ?? 0) });
+  structureItems.push({ label: 'Leg Height', value: legHeightText, price: Number(legHeightPrice ?? 0) });
   // Snow load upcharge — (Base Price + Leg Height) × rate for the delivery
   // ZIP's snow load tier (metal_s_snowload_rate). Only when a rate applies.
   if (snowLoadRatePct) {
@@ -603,7 +607,7 @@ export function buildEstimate(params) {
   });
 
   const orderForm = buildOrderForm({
-    params: { selectedStyle, width, length, height, zipCode, zipCity, zipStateCode, walls, openings: doorWindowSelections, leantos: orderFormLeantos },
+    params: { selectedStyle, width, length, height, lowSideHeight, zipCode, zipCity, zipStateCode, walls, openings: doorWindowSelections, leantos: orderFormLeantos },
     sections,
     summary: { subtotal: safeSubtotal, grandTotal: safeGrandTotal, regionAdjustment: safeRegionAdjustment, taxRate, taxAmount, total, deposit: safeDeposit, discount: safeDiscount, depositDueNow, dueUponDelivery, customDiscount: safeCustomDiscount, customAdditional: safeCustomTaxable + safeCustomNonTaxable },
     colorRows,

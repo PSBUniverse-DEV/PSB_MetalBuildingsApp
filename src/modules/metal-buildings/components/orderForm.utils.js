@@ -160,7 +160,7 @@ function toOrderItem(row) {
  * @param {Array}  args.colorRows— [{ label, value, hex }] for the Colors column
  */
 export function buildOrderForm({ params = {}, sections = [], summary = {}, colorRows = [] }) {
-  const { selectedStyle, width, length, height, zipCode, zipCity, zipStateCode, walls = {}, openings = {}, leantos = [] } = params;
+  const { selectedStyle, width, length, height, lowSideHeight = null, zipCode, zipCity, zipStateCode, walls = {}, openings = {}, leantos = [] } = params;
 
   // Index Structure Details rows by label for the Building Info columns.
   const structureRows = sections.find((s) => s.title === "Structure Details")?.items ?? [];
@@ -231,7 +231,7 @@ export function buildOrderForm({ params = {}, sections = [], summary = {}, color
       size: {
         width: `${width}'`,
         frameLength: `${length}'`,
-        legHeight: `${height}'`,
+        legHeight: lowSideHeight != null && lowSideHeight !== "" ? `${height}'x${lowSideHeight}'` : `${height}'`,
       },
       colors: colorRows,
       anchoring,

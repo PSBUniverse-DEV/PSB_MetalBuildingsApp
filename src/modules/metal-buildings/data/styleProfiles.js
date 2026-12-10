@@ -371,7 +371,8 @@ const PROFILES = {
     },
     structureDefaults: {
       // Slope comes from the Back/Front eave heights, not a pitch add-on.
-      roofPitch: null,
+      // Fixed priced pitch (the Roof Pitch control is hidden for this style).
+      roofPitch: "3/12",
       roofOverhang: "6\"",
       trusses: "Standard",
       gauge: "Standard Framing",

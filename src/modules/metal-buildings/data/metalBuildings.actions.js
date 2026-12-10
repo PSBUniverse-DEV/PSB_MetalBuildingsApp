@@ -960,7 +960,10 @@ export async function lookupConnectionFee({ length, regionId }) {
  *            enclosed_ends_price, region_multiplier, region_name }
  * or null if no matching price.
  */
-export async function lookupRegionBasePrice({ featureId, regionId, styleId, width, length, framingId }) {
+// roofStyle (optional): "Vertical" | "Horizontal" — the configurator's Roofing
+// selection, matched against metal_m_feature_matrix_price.roof_stye. Rows are
+// preferred: same roof style → no roof style → any; then the framing tiers.
+export async function lookupRegionBasePrice({ featureId, regionId, styleId, width, length, framingId, roofStyle }) {
   const supabase = getSupabaseAdmin();
 
   // 1. Try region-specific match via the view.
@@ -988,19 +991,35 @@ export async function lookupRegionBasePrice({ featureId, regionId, styleId, widt
   //    `find` resolves to the lowest-height row of each preference tier.
   let regionMatch = candidates[0];
   const matrixIds = candidates.map((r) => r.matrix_price_id).filter((id) => id != null);
-  if (framingId !== undefined && matrixIds.length > 0) {
-    const { data: framingRows, error: framingErr } = await supabase
+  const wantRoof = String(roofStyle ?? "").trim().toLowerCase();
+  if ((framingId !== undefined || wantRoof) && matrixIds.length > 0) {
+    // The view doesn't expose framing / roof_stye — read them from the base table.
+    const { data: extraRows, error: extraErr } = await supabase
       .from("metal_m_feature_matrix_price")
-      .select("matrix_price_id, framing")
+      .select("matrix_price_id, framing, roof_stye")
       .in("matrix_price_id", matrixIds);
-    if (framingErr) throw new Error(framingErr.message);
-    const framingById = new Map((framingRows ?? []).map((r) => [r.matrix_price_id, r.framing == null ? null : Number(r.framing)]));
-    const rowFraming = (r) => framingById.get(r.matrix_price_id) ?? null;
+    if (extraErr) throw new Error(extraErr.message);
+    const extraById = new Map((extraRows ?? []).map((r) => [r.matrix_price_id, r]));
+    const rowFraming = (r) => {
+      const f = extraById.get(r.matrix_price_id)?.framing;
+      return f == null ? null : Number(f);
+    };
+    const rowRoof = (r) => String(extraById.get(r.matrix_price_id)?.roof_stye ?? "").trim().toLowerCase();
+
+    // Roof Style tier: same roof style → rows with no roof style → all.
+    let pool = candidates;
+    if (wantRoof) {
+      const same = candidates.filter((r) => rowRoof(r) === wantRoof);
+      const blank = candidates.filter((r) => rowRoof(r) === "");
+      pool = same.length ? same : blank.length ? blank : candidates;
+    }
+
+    // Framing tier within the pool (unchanged rules).
     const exact = framingId == null
       ? null
-      : candidates.find((r) => rowFraming(r) != null && rowFraming(r) === Number(framingId));
-    const generic = candidates.find((r) => rowFraming(r) == null);
-    regionMatch = exact ?? generic ?? candidates[0];
+      : pool.find((r) => rowFraming(r) != null && rowFraming(r) === Number(framingId));
+    const generic = pool.find((r) => rowFraming(r) == null);
+    regionMatch = exact ?? generic ?? pool[0];
   }
 
   return {
