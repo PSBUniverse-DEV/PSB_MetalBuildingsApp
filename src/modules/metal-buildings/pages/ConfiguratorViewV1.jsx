@@ -643,12 +643,7 @@ const RIGHT_PANEL_WIDTH = "30%";
 
 export default function ConfiguratorView({ data }) {
   const { styles, features, matrixPrices, legHeightPrices, panelLocations, panelOptions, panelPricing, panelTypes, panelPriceRegions, rates, options, framings, doorWindowItems: legacyDoorWindowItems, regionDoorWindow, customAdjustmentTypes = [], colorGroups, colorOptions, leantoStyles, leantoSides, leantoPrices, leantoCompat, styleDefaults } = data;
-  // Window variants come from the active Windows feature options. Other opening
-  // types keep their metal_s_door_window_item rows. IDs stay namespaced by source.
-  const doorWindowItems = useMemo(
-    () => mergeActiveWindowOptions(legacyDoorWindowItems, features, options),
-    [legacyDoorWindowItems, features, options]
-  );
+  
 
   // ─── FULL-BLEED LAYOUT (remove parent padding/max-width) ──
   useEffect(() => {
@@ -667,6 +662,14 @@ export default function ConfiguratorView({ data }) {
     styles.find((s) => s.render_key === "rib_type")?.style_id ?? styles[0]?.style_id ?? null
   );
   const [selectedRegion, setSelectedRegion] = useState(null);
+
+  // Window and Frameout variants come from their active feature options and
+  // follow the delivery region. Other opening types keep their
+  // metal_s_door_window_item rows. IDs stay namespaced by source.
+  const doorWindowItems = useMemo(
+    () => mergeActiveWindowOptions(legacyDoorWindowItems, features, options, selectedRegion?.region_id ?? null),
+    [legacyDoorWindowItems, features, options, selectedRegion]
+  );
 
   // ─── REGION-SPECIFIC BASE PRICE ────────────────────────────
   const [regionBasePriceResult, setRegionBasePriceResult] = useState(null);
@@ -1525,7 +1528,8 @@ export default function ConfiguratorView({ data }) {
     setEditingItemIdx(null);
     setCustomFrameout(null);
     setConstraintWarning(null);
-    setSelectedOpening(null);
+    // Keep the selection only when it is on the wall being opened.
+    setSelectedOpening((cur) => (cur && `${cur.section}|${cur.wall}` === currentWallSection ? cur : null));
   }
 
   // Change section and reset wall to a sensible default
@@ -1534,13 +1538,16 @@ export default function ConfiguratorView({ data }) {
     setActiveWall(sectionKey === "center" ? "right" : sectionKey === "storage" ? "inner" : "outer");
   }, []);
 
-  const handlePreviewWallSelect = useCallback(({ section, wall }) => {
+  // openingPressed: the click landed on a door/window, so open that item's
+  // wall and keep it selected.
+  const handlePreviewWallSelect = useCallback(({ section, wall }, openingPressed = false) => {
+    const opening = openingPressed ? selectedOpening : null;
     setRightPanelMode("openings");
-    setActiveSection(section);
-    setActiveWall(wall);
-    setSelectedOpening(null);
+    setActiveSection(opening?.section ?? section);
+    setActiveWall(opening?.wall ?? wall);
+    if (!opening) setSelectedOpening(null);
     setLeantoFocusTick((tick) => tick + 1);
-  }, []);
+  }, [selectedOpening]);
 
   // ─── SIDES & ENDS: wall mode presets ─────────────────────
   // Plain function (only used in onClick handlers; no memoization needed).
@@ -2824,7 +2831,13 @@ export default function ConfiguratorView({ data }) {
   }, [width, length, storageConfig]);
 
   const handleSelectOpening = useCallback((wall, idx) => {
-    setSelectedOpening(wall == null || idx == null ? null : { wall, idx });
+    if (wall == null || idx == null) {
+      setSelectedOpening(null);
+      return;
+    }
+    // Leave any focused panel field so the keyboard controls the 3D item.
+    document.activeElement?.blur?.();
+    setSelectedOpening({ section: STORAGE_WALL_KEYS.has(wall) ? "storage" : "center", wall, idx });
   }, []);
 
   const addItemToWall = (item) => {
@@ -2875,35 +2888,40 @@ export default function ConfiguratorView({ data }) {
     }
   };
 
-  const removeItemFromWall = (removeIdx) => {
+  const removeItemFromWall = (removeIdx, section = activeSection, wall = activeWall) => {
     setCustomFrameout(null);
+    setEditingItemIdx(null);
     setSelectedOpening(null);
-    if (activeSection === "storage") {
+    if (section === "storage") {
       setStorageOpenings((prev) => {
-        const list = [...(prev[activeWall] || [])];
+        const list = [...(prev[wall] || [])];
         list.splice(removeIdx, 1);
-        return { ...prev, [activeWall]: list };
+        return { ...prev, [wall]: list };
       });
       return;
     }
-    if (activeSection === "center") {
+    if (section === "center") {
       setDoorWindowSelections((prev) => {
-        const list = [...(prev[activeWall] || [])];
+        const list = [...(prev[wall] || [])];
         list.splice(removeIdx, 1);
-        return { ...prev, [activeWall]: list };
+        return { ...prev, [wall]: list };
       });
     } else {
-      const ltIdx = leantos.findIndex((lt) => lt.side_key === activeSection);
+      const ltIdx = leantos.findIndex((lt) => lt.side_key === section);
       if (ltIdx < 0) return;
       setLeantos((prev) => prev.map((entry, i) => {
         if (i !== ltIdx) return entry;
         const openings = entry.openings || { outer: [], left_end: [], right_end: [] };
-        const list = [...(openings[activeWall] || [])];
+        const list = [...(openings[wall] || [])];
         list.splice(removeIdx, 1);
-        return { ...entry, openings: { ...openings, [activeWall]: list } };
+        return { ...entry, openings: { ...openings, [wall]: list } };
       }));
     }
   };
+
+  // Delete key in the 3D view (main building and Center Storage openings).
+  const handleDeleteOpening = (wall, idx) =>
+    removeItemFromWall(idx, STORAGE_WALL_KEYS.has(wall) ? "storage" : "center", wall);
 
   // Items on current wall
   const currentWallItems = useMemo(() => {
@@ -2976,7 +2994,18 @@ export default function ConfiguratorView({ data }) {
     const reprice = (section, walls) => {
       let changed = false;
       const next = Object.fromEntries(Object.entries(walls ?? {}).map(([wall, list]) => [wall, (list ?? []).map((item) => {
-        if (!isCustomFrameout(item)) return item;
+        if (!isCustomFrameout(item)) {
+          // Window / standard frameout: take this region's row with the same
+          // name. Not offered here → keep it as is (the list shows a note).
+          const type = resolveOpeningType(item);
+          if (type !== "window" && type !== "frameout") return item;
+          const nameKey = String(item.name ?? "").trim().toLowerCase();
+          const match = doorWindowItems.find((i) =>
+            resolveOpeningType(i) === type && String(i.name ?? "").trim().toLowerCase() === nameKey);
+          if (!match || (match.item_id === item.item_id && match.price === item.price)) return item;
+          changed = true;
+          return { ...item, item_id: match.item_id, price: match.price };
+        }
         const dims = parseItemDimensions(item.name);
         const price = customFrameoutPrice(section, wall, dims.widthFt, dims.heightFt);
         if (price == null || price === item.price) return item;
@@ -2994,7 +3023,7 @@ export default function ConfiguratorView({ data }) {
       });
       return next.some((lt, i) => lt !== prev[i]) ? next : prev;
     });
-  }, [customFrameoutPrice]);
+  }, [customFrameoutPrice, doorWindowItems]);
 
   // Sizes offered in the panel: whole feet that fit this wall and have a price.
   const frameoutPanel = (() => {
@@ -3306,7 +3335,8 @@ export default function ConfiguratorView({ data }) {
           twoToneColor={(() => { const grp = colorGroups.find(g => g.render_target === "two_tone"); if (!grp) return null; const opt = colorOptions.find(o => o.color_option_id === colorSelections[grp.color_group_id]); if (!opt || opt.name === "None") return null; return opt.hex_code; })()}
           trimColor={(() => { const grp = colorGroups.find(g => g.render_target === "trim" || g.name?.toLowerCase() === "trim"); if (!grp) return "#C89B68"; const opt = colorOptions.find(o => o.color_option_id === colorSelections[grp.color_group_id]); return opt?.hex_code ?? "#C89B68"; })()}
           storage={storageConfig} leantos={previewLeantos} openings={doorWindowSelections}
-          onMoveOpening={moveItemOnWall} onSelectOpening={handleSelectOpening} selectedOpening={selectedOpening}
+          onMoveOpening={moveItemOnWall} onSelectOpening={handleSelectOpening} onDeleteOpening={handleDeleteOpening}
+          selectedOpening={!zipLocked && ["center", "storage"].includes(selectedOpening?.section) ? selectedOpening : null}
           onWallSelect={rightPanelMode === "openings" ? handlePreviewWallSelect : null}
           selectedWall={rightPanelMode === "openings" ? { section: activeSection, wall: activeWall } : null}
           gutters={guttersSelection === "Gutters" ? (RAIN_GUTTER_SIDE_KEY[rainGuttersSelection] ?? "left") : "none"}
@@ -4183,7 +4213,7 @@ export default function ConfiguratorView({ data }) {
             {/* Guard: wall is open — no items allowed */}
             {activeSection === "center" && walls3d[activeWall] === false ? (
               <div className="alert alert-secondary small py-2">
-                This wall is open. Change the wall mode in the <strong>Building</strong> tab to add items.
+                This wall is open. Change the wall mode in the <strong>Sides &amp; Ends</strong> tab to add items.
               </div>
             ) : (
             <>
@@ -4269,21 +4299,19 @@ export default function ConfiguratorView({ data }) {
                   const tooTall = dims && dims.heightFt > wallH - HEIGHT_CLEARANCE_FT;
                   const hasViolation = tooWide || tooTall;
                   const isEditing = editingItemIdx === idx;
-                  const dbItem = isEditing
-                    ? doorWindowItems.find(i => String(i.item_id) === String(item.item_id))
-                      ?? legacyDoorWindowItems.find(i => String(i.item_id) === String(item.item_id))
-                    : null;
-                  const isLegacyWindow = dbItem && resolveOpeningType(dbItem) === "window"
-                    && !doorWindowItems.some(i => String(i.item_id) === String(item.item_id));
-                  const variants = isEditing && dbItem
-                    ? [...(isLegacyWindow ? [dbItem] : []), ...doorWindowItems.filter(i => resolveOpeningType(i) === resolveOpeningType(dbItem))]
+                  const isListed = doorWindowItems.some(i => String(i.item_id) === String(item.item_id));
+                  // Placed from the Pricing page options, but not offered in this region.
+                  const notOffered = !isListed && String(item.item_id ?? "").startsWith("feature-option:");
+                  // An item that is no longer listed stays as the first choice.
+                  const variants = isEditing
+                    ? [...(isListed ? [] : [item]), ...doorWindowItems.filter(i => resolveOpeningType(i) === resolveOpeningType(item))]
                     : [];
                   return (
                   <div key={idx} className="mb-1">
                     <div
                       className={`d-flex justify-content-between align-items-center py-1 ps-2 border-start border-3 ${hasViolation ? "border-danger" : "border-primary"}`}
-                      style={{ background: selectedOpening?.wall === activeWall && selectedOpening?.idx === idx ? "#e9f0fb" : hasViolation ? "#fff5f5" : undefined, cursor: "pointer" }}
-                      onClick={() => setSelectedOpening({ wall: activeWall, idx })}
+                      style={{ background: selectedOpening?.section === activeSection && selectedOpening?.wall === activeWall && selectedOpening?.idx === idx ? "#e9f0fb" : hasViolation ? "#fff5f5" : undefined, cursor: "pointer" }}
+                      onClick={() => setSelectedOpening({ section: activeSection, wall: activeWall, idx })}
                       title={hasViolation ? `⚠ ${tooWide ? "Too wide" : "Too tall"} for this wall — remove or resize the building` : ""}>
                       <span className="small">{hasViolation && <AppIcon icon="ban" className="text-danger me-1" style={{ fontSize: 10 }} />}{item.name}</span>
                       <div className="d-flex align-items-center gap-3">
@@ -4292,9 +4320,12 @@ export default function ConfiguratorView({ data }) {
                           else setEditingItemIdx(isEditing ? null : idx);
                         }} />
                         <AppIcon icon="copy" className="text-muted" style={{ fontSize: 14, cursor: "pointer", padding: 2 }} onClick={() => duplicateItemOnWall(idx)} title="Duplicate" />
-                        <AppIcon icon="trash" className="text-danger" style={{ fontSize: 14, cursor: "pointer", padding: 2 }} onClick={() => removeItemFromWall(idx)} />
+                        <AppIcon icon="trash" className="text-danger" style={{ fontSize: 14, cursor: "pointer", padding: 2 }} onClick={(e) => { e.stopPropagation(); removeItemFromWall(idx); }} />
                       </div>
                     </div>
+                    {notOffered && (
+                      <div className="text-danger small ps-2">Not offered in this delivery region. Change or remove it.</div>
+                    )}
                     {isEditing && variants.length > 0 && (
                       <div className="ps-3 py-1" style={{ background: "#f8f9fa", borderRadius: "0 0 4px 4px" }}>
                         <select className="form-select form-select-sm" value={item.item_id}

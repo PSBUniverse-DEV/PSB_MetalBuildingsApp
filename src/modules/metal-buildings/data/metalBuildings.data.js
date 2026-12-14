@@ -599,42 +599,67 @@ export function resolveDefaultAddOns(features = [], options = [], addonDefaults 
  * Namespaced item IDs prevent collisions with metal_s_door_window_item IDs.
  * Legacy rows are retained only when no active Windows feature is available.
  */
-export function mergeActiveWindowOptions(doorWindowItems = [], features = [], options = []) {
-  const source = doorWindowItems ?? [];
-  const windowsFeature = (features ?? []).find(
-    (feature) => feature?.is_active !== false && normalizeFeatureKey(feature?.name) === "windows"
+export function mergeActiveWindowOptions(doorWindowItems = [], features = [], options = [], regionId = undefined) {
+  const windowsMerged = mergeFeatureOptions(doorWindowItems ?? [], features, options, ["windows"], "window", regionId);
+  // Frameouts follow the same rule. "Custom Frameout" is a separate feature
+  // (priced by size range) and is not listed here.
+  return mergeFeatureOptions(windowsMerged, features, options, ["frameout", "frame out"], "frameout", regionId);
+}
+
+// Swap the legacy rows of one item type for the options of its active feature.
+// regionId: undefined = no region filter; null = no region selected yet.
+function mergeFeatureOptions(source, features, options, featureKeys, itemType, regionId) {
+  const feature = (features ?? []).find(
+    (f) => f?.is_active !== false && featureKeys.includes(normalizeFeatureKey(f?.name))
   );
-  if (!windowsFeature) return source;
+  if (!feature) return source;
 
-  const activeWindows = (options ?? [])
-    .filter((option) => option?.feature_id === windowsFeature.feature_id && option?.is_active !== false && option?.option_id != null)
-    .map((option) => ({
-      item_id: `feature-option:${option.option_id}`,
-      option_id: option.option_id,
-      feature_id: option.feature_id,
-      name: option.name,
-      price: Number(option.price ?? 0),
-      item_type: "window",
-      sort_order: option.sort_order ?? 0,
-      source: "metal_s_feature_option",
-    }));
+  let rows = (options ?? []).filter(
+    (option) => option?.feature_id === feature.feature_id && option?.is_active !== false && option?.option_id != null
+  );
+  if (regionId !== undefined) rows = optionsForRegion(rows, regionId);
+  const activeOptions = rows.map((option) => ({
+    item_id: `feature-option:${option.option_id}`,
+    option_id: option.option_id,
+    feature_id: option.feature_id,
+    name: option.name,
+    price: Number(option.price ?? 0),
+    item_type: itemType,
+    sort_order: option.sort_order ?? 0,
+    source: "metal_s_feature_option",
+  }));
 
-  // Insert the active options where the legacy window group appeared so the
+  // Insert the active options where the legacy group appeared so the
   // Doors & Windows tab keeps its existing card order.
   const merged = [];
   let inserted = false;
   for (const item of source) {
-    if (String(item?.item_type ?? "").toLowerCase() === "window") {
+    if (String(item?.item_type ?? "").toLowerCase() === itemType) {
       if (!inserted) {
-        merged.push(...activeWindows);
+        merged.push(...activeOptions);
         inserted = true;
       }
     } else {
       merged.push(item);
     }
   }
-  if (!inserted) merged.push(...activeWindows);
+  if (!inserted) merged.push(...activeOptions);
   return merged;
+}
+
+// Rows offered in a region: mapped to it, or with no region mapping at all.
+// Same name twice → the row mapped to the region wins. Keeps the row order.
+function optionsForRegion(rows, regionId) {
+  const byName = new Map();
+  for (const row of rows) {
+    const regionIds = (row.metal_m_region_feature_option ?? []).map((m) => String(m.region_id));
+    const isMatch = regionId != null && regionIds.includes(String(regionId));
+    if (regionIds.length > 0 && !isMatch) continue;
+    const key = String(row.name ?? "").trim().toLowerCase();
+    const prev = byName.get(key);
+    if (!prev || (isMatch && !prev.isMatch)) byName.set(key, { row, isMatch });
+  }
+  return [...byName.values()].map((entry) => entry.row);
 }
 
 /**

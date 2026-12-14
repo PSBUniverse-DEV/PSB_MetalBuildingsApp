@@ -273,7 +273,7 @@ export default function BuildingPreview({
   pdfTitle = "",
   // Opening interaction (ConfiguratorViewV1): drag-to-move + selection for
   // dimension callouts. Omitted → openings render statically (V2 unchanged).
-  onMoveOpening = null, onSelectOpening = null, selectedOpening = null,
+  onMoveOpening = null, onSelectOpening = null, onDeleteOpening = null, selectedOpening: pickedOpening = null,
   // Doors & Windows wall picking: { section, wall } descriptors.
   onWallSelect = null, selectedWall = null,
 }) {
@@ -665,6 +665,8 @@ export default function BuildingPreview({
   // View-mode toggle (3D / Top View) — top-left of the viewport (reference
   // design). Tracks which camera mode the segmented control is showing.
   const [viewMode, setViewMode] = useState("3d"); // "3d" | "top"
+  // Top View covers the 3D scene: no selection there, so no keyboard edits.
+  const selectedOpening = viewMode === "top" ? null : pickedOpening;
   // Return to the default (home) view when a lean-to / wall focus ends
   // (highlightedWall goes from a value to null): switching tab, back to
   // Center, removing or collapsing the lean-to. Skipped in Top View.
@@ -708,6 +710,18 @@ export default function BuildingPreview({
   const handleCanvasMissed = useCallback(() => {
     if (performance.now() - lastOpeningDragEnd > 350) onSelectOpening?.(null, null);
   }, [onSelectOpening]);
+
+  // Delete / Backspace removes the selected opening.
+  useEffect(() => {
+    if (!selectedOpening || !onDeleteOpening) return undefined;
+    const onKey = (e) => {
+      if ((e.key !== "Delete" && e.key !== "Backspace") || e.repeat || ignoreShortcut(e)) return;
+      e.preventDefault();
+      onDeleteOpening(selectedOpening.wall, selectedOpening.idx);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedOpening, onDeleteOpening]);
 
   return (
     <div style={{ width: "100%", height: "100%", minHeight: 400, background: "var(--psb-bg)", position: "relative" }}>
@@ -2411,7 +2425,8 @@ function WallPickTarget({ outline, position, rotation = [0, 0, 0], target, label
   const click = (e) => {
     if (!onSelect || e.delta > 4) return;
     e.stopPropagation();
-    onSelect(target);
+    // 2nd argument: an opening was just pressed, so this click belongs to it.
+    onSelect(target, performance.now() - lastOpeningDragEnd < 350);
   };
 
   return (
@@ -2884,6 +2899,25 @@ function StorageOpenings({ wallKey, items = [], wallLen, wallH, wallColor = null
     gl.domElement.style.cursor = "grabbing";
     gl.domElement.setPointerCapture?.(e.pointerId);
   }, [gl, controls, plane, axis, wallLen, wallH]);
+
+  // Arrow keys move the selected opening (same limits as dragging).
+  const keyItem = selectedOpening
+    ? allItems.find((it) => it.wall === selectedOpening.wall && it.srcIdx === selectedOpening.idx)
+    : null;
+  let keyTarget = null;
+  if (keyItem) {
+    const ow = Math.min(keyItem.wFt * SCALE, wallLen - 0.05);
+    const oh = Math.min(keyItem.hFt * SCALE, wallH - 0.02);
+    const canY = isYmovable(keyItem.type);
+    const maxSill = Math.max(0, wallH - 0.02 - oh);
+    keyTarget = {
+      wall: keyItem.wall, srcIdx: keyItem.srcIdx, axis, offset: keyItem.offset,
+      maxOff: wallLen / 2 - ow / 2 - 0.25 * SCALE,
+      canY, maxSill,
+      sill: canY ? Math.min(Math.max(0, Number(keyItem.it?.sillFt ?? 0) * SCALE), maxSill) : 0,
+    };
+  }
+  useOpeningArrowKeys(keyTarget, onMoveOpening);
 
   // Callout labels sit just in front of the door face (same extra 0.45 as the
   // center WallOpenings): derive the wall's outward direction from the door's
@@ -3584,6 +3618,55 @@ function entrySill(item, oh, grid) {
 // avoid clearing the selection when a drag ends over empty space.
 let lastOpeningDragEnd = 0;
 
+// ─── KEYBOARD CONTROL (selected opening) ───────────────────
+const ARROW_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
+const KEY_STEP_FT = 0.25; // 3 inches
+const KEY_STEP_LARGE_FT = 1; // with Shift
+
+// Leave the key alone while typing, with Ctrl/Alt/Cmd, or under an open dialog.
+function ignoreShortcut(e) {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return true;
+  if (e.target?.isContentEditable || e.target?.closest?.("input, textarea, select")) return true;
+  return !!document.querySelector(".modal.show, .offcanvas.show");
+}
+
+// `target` describes the selected opening in scene units (null = none here):
+// { wall, srcIdx, axis, offset, maxOff, canY, sill, maxSill }.
+function useOpeningArrowKeys(target, onMove) {
+  const { camera } = useThree();
+  const latest = useRef({ target: null, onMove: null });
+  useEffect(() => { latest.current = { target, onMove }; });
+  const active = !!target && !!onMove;
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const onKey = (e) => {
+      if (!ARROW_KEYS.has(e.key) || ignoreShortcut(e)) return;
+      const { target: t, onMove: move } = latest.current;
+      if (!t || !move) return;
+      e.preventDefault();
+      const step = e.shiftKey ? KEY_STEP_LARGE_FT : KEY_STEP_FT;
+      let posFt = t.offset / SCALE;
+      let sillFt = t.sill / SCALE;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        // Follow the screen: compare the wall axis with the camera's right side.
+        const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+        const along = t.axis === "z" ? right.z : right.x * MIRROR_X;
+        const dir = (e.key === "ArrowRight" ? 1 : -1) * (along >= 0 ? 1 : -1);
+        const maxFt = Math.max(0, t.maxOff) / SCALE;
+        posFt = Math.max(-maxFt, Math.min(maxFt, posFt + dir * step));
+      } else {
+        if (!t.canY) return; // doors, roll-ups and frameouts stay on the floor
+        const dir = e.key === "ArrowUp" ? 1 : -1;
+        sillFt = Math.max(0, Math.min(t.maxSill / SCALE, sillFt + dir * step));
+      }
+      move(t.wall, t.srcIdx, posFt, sillFt);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, camera]);
+}
+
 function WallOpenings({ grid, openings, wallColor = null, onMoveOpening, onSelectOpening, selectedOpening }) {
   const { w, l, h, halfW } = grid;
   const { gl, camera, controls } = useThree();
@@ -3706,6 +3789,24 @@ function WallOpenings({ grid, openings, wallColor = null, onMoveOpening, onSelec
     gl.domElement.style.cursor = "grabbing";
     gl.domElement.setPointerCapture?.(e.pointerId);
   }, [gl, controls, l, halfW, grid]);
+
+  // Arrow keys move the selected opening (same limits as dragging).
+  const keyItem = selectedOpening
+    ? allItems.find((it) => it.wall === selectedOpening.wall && it.srcIdx === selectedOpening.idx)
+    : null;
+  let keyTarget = null;
+  if (keyItem) {
+    const wallH = grid.monoSlope ? (keyItem.wall === "left" ? grid.h : grid.hLow) : grid.h;
+    const ow = Math.min(keyItem.wFt * SCALE, keyItem.wallLen - 0.05);
+    const oh = Math.min(keyItem.hFt * SCALE, wallH - 0.02);
+    keyTarget = {
+      wall: keyItem.wall, srcIdx: keyItem.srcIdx, axis: keyItem.isEnd ? "x" : "z", offset: keyItem.offset,
+      maxOff: keyItem.wallLen / 2 - ow / 2 - 0.25 * SCALE,
+      canY: isYmovable(keyItem.type), maxSill: Math.max(0, wallH - 0.02 - oh),
+      sill: entrySill(keyItem, oh, grid),
+    };
+  }
+  useOpeningArrowKeys(keyTarget, onMoveOpening);
 
   return (
     <group>
