@@ -205,7 +205,9 @@ export const ROLLUP_SLAT_PITCH_IN = 4;                                          
 export const ROLLUP_SLATS_PER_TILE = 4;                                         // slats per 256px texture tile
 export const ROLLUP_SLAT_TILE = (ROLLUP_SLATS_PER_TILE * ROLLUP_SLAT_PITCH_IN) / 35; // world units (1 unit = 24 in)
 
-export function createRollupSlatTexture(baseColor) {
+// ribAlpha: strength of the white rib line (lower on colored doors, where a
+// bright line would read as stripes).
+export function createRollupSlatTexture(baseColor, ribAlpha = 0.9) {
   const size = 256;
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -223,7 +225,7 @@ export function createRollupSlatTexture(baseColor) {
     // Crisp slat profile (reference look), top → bottom per cell:
     // 1) flat base-color face (~72%) — no gradient
     // 2) thin bright-white rib line at the slat's bottom edge
-    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.fillStyle = `rgba(255,255,255,${ribAlpha})`;
     ctx.fillRect(0, y0 + cell - grooveH - 2, size, 2);
     // 3) solid medium-gray shadow band directly BELOW the rib — the only
     //    dark mark on the slat

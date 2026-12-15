@@ -500,6 +500,25 @@ export function resolveStyleKey(style) {
   return style?.render_key || style?.name || "regular";
 }
 
+// ─── RV COVER DEFAULT DESIGN ────────────────────────────
+// Matched on the style NAME, so the row's render_key (3D shape) is untouched.
+// walls: 3D wall types, resolved to "Custom" panel rows ("top_3" = Top 3' panel).
+// colors: color group name → color option name.
+const RV_COVER_SETUP = {
+  walls: { front: "gable", back: "gable", left: "top_3", right: "top_3" },
+  colors: {
+    Roof: "Copper Metallic",
+    Trim: "White",
+    Siding: "Copper Metallic",
+  },
+};
+
+/** Starting design (walls, colors, openings, ...) for a metal_s_style row. */
+export function getStyleDefaultSetup(style) {
+  if (/\brv\b/i.test(String(style?.name ?? ""))) return RV_COVER_SETUP;
+  return getStyleProfile(resolveStyleKey(style)).defaultSetup ?? null;
+}
+
 /**
  * Default wall mode ("enclosed" | "open") for a metal_s_style row: the DB
  * has_walls flag, except the Loafing Shed, whose storage room + open stall

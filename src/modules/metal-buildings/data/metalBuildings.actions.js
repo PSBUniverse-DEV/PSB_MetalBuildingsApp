@@ -1690,7 +1690,7 @@ export async function loadConfiguratorData() {
     })(),
     supabase.from("metal_s_door_window_item").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
     supabase.from("metal_s_color_group").select("*").in("feature_id", featureIds).eq("is_active", true).order("sort_order", { ascending: true }),
-    supabase.from("metal_s_color_option").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
+    supabase.from("metal_s_color_option").select("*").eq("is_active", true).order("sort_order", { ascending: true }).order("color_option_id", { ascending: true }),
     supabase.from("metal_s_leanto_style").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
     supabase.from("metal_s_leanto_side").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
     supabase.from("metal_m_leanto_price").select("*").eq("is_active", true),
@@ -1745,6 +1745,15 @@ export async function loadConfiguratorData() {
     .order("sort", { ascending: true, nullsFirst: false })
     .order("option_name", { ascending: true });
 
+  // Color categories for the Colors tab. Non-fatal: an error (e.g. table not
+  // created yet) just leaves the colors without category sections.
+  const colorCategoryRes = await supabase
+    .from("metal_s_color_category")
+    .select("category_id, category_name, sort")
+    .or("is_active.is.null,is_active.eq.true")
+    .order("sort", { ascending: true, nullsFirst: false })
+    .order("category_id", { ascending: true });
+
   return {
     styles: stylesRes.data ?? [],
     regions: regionsRes.data ?? [],
@@ -1760,6 +1769,7 @@ export async function loadConfiguratorData() {
     customAdjustmentTypes: customAdjustmentRes.error ? [] : (customAdjustmentRes.data ?? []),
     colorGroups: colorGroupRes.data ?? [],
     colorOptions: colorOptionRes.data ?? [],
+    colorCategories: colorCategoryRes.error ? [] : (colorCategoryRes.data ?? []),
     leantoStyles: leantoStylesRes.data ?? [],
     leantoSides: leantoSidesRes.data ?? [],
     leantoPrices: leantoPricesRes.data ?? [],
@@ -1830,6 +1840,19 @@ export async function deleteColorGroup(colorGroupId) {
 
 // ─── COLOR OPTIONS ─────────────────────────────────────────
 
+// All color categories, inactive ones included, so colors that already use
+// an inactive category still show it.
+export async function loadColorCategories() {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("metal_s_color_category")
+    .select("category_id, category_name, sort, is_active")
+    .order("sort", { ascending: true, nullsFirst: false })
+    .order("category_id", { ascending: true });
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+
 export async function loadColorOptions(colorGroupId) {
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
@@ -1847,7 +1870,7 @@ export async function upsertColorOption(row) {
   if (row.color_option_id) {
     const { data, error } = await supabase
       .from("metal_s_color_option")
-      .update({ name: row.name, hex_code: row.hex_code, upcharge: row.upcharge, sort_order: row.sort_order ?? 0 })
+      .update({ name: row.name, hex_code: row.hex_code, upcharge: row.upcharge, sort_order: row.sort_order ?? 0, category_id: row.category_id ?? null })
       .eq("color_option_id", row.color_option_id)
       .select("*")
       .single();
@@ -1856,7 +1879,7 @@ export async function upsertColorOption(row) {
   }
   const { data, error } = await supabase
     .from("metal_s_color_option")
-    .insert({ color_group_id: row.color_group_id, name: row.name, hex_code: row.hex_code, upcharge: row.upcharge ?? 0, sort_order: row.sort_order ?? 0 })
+    .insert({ color_group_id: row.color_group_id, name: row.name, hex_code: row.hex_code, upcharge: row.upcharge ?? 0, sort_order: row.sort_order ?? 0, category_id: row.category_id ?? null })
     .select("*")
     .single();
   if (error) throw new Error(error.message);

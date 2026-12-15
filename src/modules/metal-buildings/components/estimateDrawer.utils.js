@@ -1,4 +1,4 @@
-import { calcPanelOptionPrice, resolveSelectedColorOption, leantoCustomWallItems, leantoWallLabel } from "../data/metalBuildings.data";
+import { calcPanelOptionPrice, deriveCustomRenderType, deriveCustomSidingStyle, resolveSelectedColorOption, leantoWallLabel } from "../data/metalBuildings.data";
 import { getStyleProfile } from "../data/styleProfiles";
 import { buildOrderForm } from "./orderForm.utils";
 
@@ -52,7 +52,7 @@ function buildWallPanelItems({
   panelFeature,
   panelLocations,
   panelOptions,
-  panelPricing,
+  customWallRows,
   wallSelections,
   width,
   length,
@@ -99,28 +99,23 @@ function buildWallPanelItems({
       });
   }
 
-  // "Custom" mode (ConfiguratorViewV1): each wall's selection is a
-  // metal_m_panel_pricing row (panel type "Custom"), priced flat from its `price`.
-  // Only used when the caller supplies panelPricing (V1); otherwise the legacy
-  // metal_s_panel_option path below handles the selection (e.g. ConfiguratorViewV2).
-  if (wallMode === "custom" && panelPricing) {
-    const locs = panelLocations.filter((l) => l.feature_id === panelFeature.feature_id);
-    return locs
-      .map((loc) => {
-        const selectedId = wallSelections?.[loc.location_id];
-        if (!selectedId) return null;
-        const row = panelPricing.find((r) => r.panel_pricing_id === selectedId);
-        if (!row) return null;
-        const price = Number(row.price ?? 0);
-        // Skip no-op / free rows (e.g. explicitly set "Open (No Panel)").
-        if (price <= 0) return null;
-        return {
-          label: loc.name,
-          value: row.option_name ?? "Custom Panel",
-          price,
-        };
-      })
-      .filter(Boolean);
+  // "Custom" mode (ConfiguratorViewV1): customWallRows holds each wall's
+  // metal_m_panel_pricing row for the current size and region (price = null
+  // when none fits). Without it the legacy metal_s_panel_option path below
+  // handles the selection (e.g. ConfiguratorViewV2).
+  if (wallMode === "custom" && customWallRows) {
+    return panelLocations.flatMap((loc) => {
+      const row = customWallRows[loc.location_id];
+      if (!row || deriveCustomRenderType(row) === false) return [];
+      const name = (row.option_name ?? "Custom Panel").replace(/^(horizontal|vertical)\s+/i, "");
+      const label = String(loc.name ?? "").replace(/\s*Gable\s*/gi, " ").replace(/sidewall/gi, "Side").trim();
+      const siding = deriveCustomSidingStyle(row);
+      return [
+        // The siding direction has its own row, so drop it from the panel name.
+        row.price == null ? { label, value: `${name} (price not set)` } : { label, value: name, price: Number(row.price) },
+        { label: `${label} Siding`, value: siding ? siding.charAt(0).toUpperCase() + siding.slice(1) : sidingStyle },
+      ];
+    });
   }
 
   if (!panelOptions?.length) return [];
@@ -154,13 +149,22 @@ function buildWallPanelItems({
  * after that side's wall panel rows (panel + "… Siding"); when the side has no
  * wall rows it falls back to the end of the wall block. Rows are value-only
  * (no price), matching the "… Siding" rows. Returns the wall rows unchanged
- * unless the J-Trim option is set to "Add J-Trim (Sides)".
+ * unless J-Trim is added.
+ *
+ * "Add J-Trim (Sides & Ends)" (Custom walls) also adds a row under every wall
+ * that has a panel, right after its "… Siding" row.
  */
 function buildJTrimItems(wallItems, leantos, jTrimSelection) {
-  if (jTrimSelection !== "Add J-Trim (Sides)") return wallItems;
-  const items = [...wallItems];
+  if (!String(jTrimSelection ?? "").startsWith("Add J-Trim")) return wallItems;
+  const items = jTrimSelection === "Add J-Trim (Sides & Ends)"
+    ? wallItems.flatMap((item) => (/ Siding$/.test(item.label)
+      ? [item, { label: item.label.replace(/ Siding$/, " J-Trim"), value: jTrimSelection }]
+      : [item]))
+    : [...wallItems];
   for (const sideKey of ["left", "right"]) {
     if (!leantos?.some((lt) => lt.side_key === sideKey)) continue;
+    // This side already has its row from the wall panel above.
+    if (items.some((item) => / J-Trim$/.test(item.label) && item.label.toLowerCase().includes(sideKey))) continue;
     const row = {
       label: `${sideKey === "left" ? "Left" : "Right"} Side J-Trim`,
       value: jTrimSelection,
@@ -243,7 +247,7 @@ function buildLeantoSections({
   leantoConnectionFees,
   gaugeLabel,
   braceLabel,
-  panelPricing = [],
+  leantoCustomWalls = {},
 }) {
   if (!leantos?.length) return [];
   return leantos
@@ -273,13 +277,13 @@ function buildLeantoSections({
         items.push({ label: `${pfx} Storage Depth`, value: `${ltStorageDepth}'` });
       }
 
-      // Customize by Wall panels — one row per wall with its flat price.
-      for (const cw of leantoCustomWallItems(lt, panelPricing)) {
-        items.push({
-          label: `${pfx} ${leantoWallLabel(lt.side_key, cw.wallKey)}`,
-          value: cw.row.option_name ?? undefined,
-          price: cw.price,
-        });
+      // Customize by Wall panels — one row per wall, priced for its size and region.
+      for (const cw of leantoCustomWalls[lt.side_key] ?? []) {
+        const label = `${pfx} ${leantoWallLabel(lt.side_key, cw.wallKey)}`;
+        const name = cw.row.option_name ?? "Custom Panel";
+        items.push(cw.row.price == null
+          ? { label, value: `${name} (price not set)` }
+          : { label, value: name, price: cw.price });
       }
 
       // Roof Style — per-lean-to selection, priced from the Roof Style matrix
@@ -325,7 +329,9 @@ export function buildEstimate(params) {
     panelFeature,
     panelLocations,
     panelOptions,
-    panelPricing,
+    // Custom panels priced for the current size and region (ConfiguratorViewV1).
+    customWallRows = null,
+    leantoCustomWalls = {},
     panelTypes,
     wallMode,
     walls = {},
@@ -385,6 +391,8 @@ export function buildEstimate(params) {
     gutterPricing = null,
     gutterSideLabel = null,
     downspoutCount = 0,
+    // Chosen roll-up door color option; null when there is no roll-up door.
+    rollupDoorColor = null,
     zipCode,
     zipCity,
     zipStateCode,
@@ -410,6 +418,7 @@ export function buildEstimate(params) {
     trimColor && { label: 'Trim', value: trimColor.name, hex: trimColor.hex_code ?? null },
     sidingColor && { label: 'Siding', value: sidingColor.name, hex: sidingColor.hex_code ?? null },
     wainscotColor && { label: 'Wainscot', value: wainscotColor.name, hex: wainscotColor.hex_code ?? null },
+    rollupDoorColor && { label: 'Roll-up Door', value: rollupDoorColor.name, hex: rollupDoorColor.hex_code ?? null },
   ].filter(Boolean);
 
   const structuralAddonIds = new Set();
@@ -463,9 +472,10 @@ export function buildEstimate(params) {
   }
   if (sidingColor) structureItems.push({ label: 'Siding', value: sidingColor.name, price: Number(sidingColor.upcharge ?? 0) });
   if (wainscotColor) structureItems.push({ label: 'Wainscot', value: wainscotColor.name, price: Number(wainscotColor.upcharge ?? 0) });
+  if (rollupDoorColor) structureItems.push({ label: 'Roll-up Door Color', value: rollupDoorColor.name, price: Number(rollupDoorColor.upcharge ?? 0) });
   // Wall panel rows, plus the "Add J-Trim (Sides)" rows — one "<Side> Side
   // J-Trim" row per side lean-to, placed right after that side's wall rows.
-  const wallPanelItems = buildWallPanelItems({ panelFeature, panelLocations, panelOptions, panelPricing, wallSelections, width, length, wallMode, wallPanelPrices, sidingStyle });
+  const wallPanelItems = buildWallPanelItems({ panelFeature, panelLocations, panelOptions, customWallRows, wallSelections, width, length, wallMode, wallPanelPrices, sidingStyle });
   structureItems.push(...buildJTrimItems(wallPanelItems, leantos, jTrimSelection));
 
   // One section per lean-to ("Left Lean", …) with the full lean-to detail rows.
@@ -479,7 +489,7 @@ export function buildEstimate(params) {
     leantoConnectionFees,
     gaugeLabel,
     braceLabel,
-    panelPricing,
+    leantoCustomWalls,
   });
 
   // Gutters & downspouts — gutter run by calculateGutterPricing, downspout

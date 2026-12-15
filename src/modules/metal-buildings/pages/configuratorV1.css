@@ -200,7 +200,7 @@
   width: 36px;
   height: 36px;
   border: 2px solid #d5dbe1;
-  border-radius: 3px;
+  border-radius: 50%;
   cursor: pointer;
   padding: 0;
 }
@@ -210,8 +210,9 @@
 }
 
 .psb-color-swatch.is-selected {
-  outline: 2px solid #8ba3b7;
-  outline-offset: 2px;
+  border-color: #fff;
+  outline: 2px solid #222;
+  outline-offset: 0;
 }
 
 /* Dark hover tooltip showing the color name */

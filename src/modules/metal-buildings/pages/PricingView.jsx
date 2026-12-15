@@ -30,6 +30,7 @@ import {
   deleteRegionPanelPriceMatrix,
   loadColorGroups,
   loadColorOptions,
+  loadColorCategories,
   upsertColorGroup,
   deleteColorGroup,
   upsertColorOption,
@@ -3372,14 +3373,51 @@ function DoorWindowEditor({ featureId, items, regions, onRefresh, fixedType = nu
 
 // ─── COLOR EDITOR ──────────────────────────────────────────
 
+const colorCategoryLabel = (c) => c.category_name?.trim() || `Category ${c.category_id}`;
+
+// Swatches of one color group, split by category (uncategorized last).
+function groupColorsByCategory(opts, categories) {
+  const known = new Set(categories.map((c) => String(c.category_id)));
+  const sections = categories.map((c) => ({
+    key: String(c.category_id),
+    label: colorCategoryLabel(c),
+    opts: opts.filter((o) => String(o.category_id) === String(c.category_id)),
+  }));
+  sections.push({ key: "none", label: "No category", opts: opts.filter((o) => !known.has(String(o.category_id))) });
+  return sections.filter((s) => s.opts.length > 0);
+}
+
+// Active categories (empty is_active counts as active), plus the current one.
+function ColorCategorySelect({ categories, value, onChange }) {
+  const choices = categories.filter((c) => c.is_active !== false || String(c.category_id) === String(value));
+  return (
+    <select className="form-select form-select-sm" aria-label="Category" value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+      <option value="">— No category —</option>
+      {choices.map((c) => (
+        <option key={c.category_id} value={c.category_id}>
+          {colorCategoryLabel(c)}{c.is_active === false ? " (inactive)" : ""}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function ColorEditor({ featureId, groups, onRefresh }) {
+  const [categories, setCategories] = useState([]);
+  useEffect(() => {
+    let cancelled = false;
+    loadColorCategories()
+      .then((rows) => { if (!cancelled) setCategories(rows); })
+      .catch((err) => { if (!cancelled) toastError(err.message); });
+    return () => { cancelled = true; };
+  }, []);
   const [expandedGroup, setExpandedGroup] = useState(groups[0]?.color_group_id ?? null);
   const [groupOptions, setGroupOptions] = useState({});
   const [loadingGroup, setLoadingGroup] = useState(null);
   const [addGroupOpen, setAddGroupOpen] = useState(false);
   const [addGroupName, setAddGroupName] = useState("");
   const [addOptOpen, setAddOptOpen] = useState(null); // color_group_id or null
-  const [addOptForm, setAddOptForm] = useState({ name: "", hex_code: "#888888", upcharge: "0" });
+  const [addOptForm, setAddOptForm] = useState({ name: "", hex_code: "#888888", upcharge: "0", category_id: "" });
 
   // Load options when a group is expanded
   useEffect(() => {
@@ -3424,9 +3462,10 @@ function ColorEditor({ featureId, groups, onRefresh }) {
         name: addOptForm.name.trim(),
         hex_code: addOptForm.hex_code,
         upcharge: parseFloat(addOptForm.upcharge) || 0,
+        category_id: addOptForm.category_id ? Number(addOptForm.category_id) : null,
         sort_order: (groupOptions[groupId]?.length ?? 0) + 1,
       });
-      setAddOptForm({ name: "", hex_code: "#888888", upcharge: "0" });
+      setAddOptForm({ name: "", hex_code: "#888888", upcharge: "0", category_id: "" });
       setAddOptOpen(null);
       toastSuccess("Color added");
       await refreshGroup(groupId);
@@ -3477,12 +3516,20 @@ function ColorEditor({ featureId, groups, onRefresh }) {
               <div className="card-body py-2">
                 {!groupOptions[group.color_group_id] ? <p className="text-muted small mb-0">Loading...</p> : (
                   <>
-                    <div className="d-flex flex-wrap gap-2 mb-2">
-                      {opts.map((opt) => (
-                        <ColorSwatch key={opt.color_option_id} opt={opt} groupId={group.color_group_id} onUpdate={handleUpdateOpt} onDelete={handleDeleteOpt} />
-                      ))}
-                    </div>
-                    <Button size="sm" variant="outline-primary" onClick={() => { setAddOptOpen(group.color_group_id); setAddOptForm({ name: "", hex_code: "#888888", upcharge: "0" }); }}><FontAwesomeIcon icon={faPlus} /> Color</Button>
+                    {groupColorsByCategory(opts, categories).map((section, _, all) => (
+                      <div key={section.key} className="mb-2">
+                        {/* No heading when nothing in this group has a category */}
+                        {(all.length > 1 || section.key !== "none") && (
+                          <div className="small fw-semibold text-muted mb-1">{section.label} ({section.opts.length})</div>
+                        )}
+                        <div className="d-flex flex-wrap gap-2">
+                          {section.opts.map((opt) => (
+                            <ColorSwatch key={opt.color_option_id} opt={opt} groupId={group.color_group_id} categories={categories} onUpdate={handleUpdateOpt} onDelete={handleDeleteOpt} />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                    <Button size="sm" variant="outline-primary" onClick={() => { setAddOptOpen(group.color_group_id); setAddOptForm({ name: "", hex_code: "#888888", upcharge: "0", category_id: "" }); }}><FontAwesomeIcon icon={faPlus} /> Color</Button>
                   </>
                 )}
                 {addOptOpen === group.color_group_id && (
@@ -3499,6 +3546,10 @@ function ColorEditor({ featureId, groups, onRefresh }) {
                       <div style={{ minWidth: 80 }}>
                         <label className="form-label small mb-1">Upcharge</label>
                         <input className="form-control form-control-sm" value={addOptForm.upcharge} onChange={(e) => setAddOptForm({ ...addOptForm, upcharge: e.target.value })} />
+                      </div>
+                      <div style={{ minWidth: 150 }}>
+                        <label className="form-label small mb-1">Category</label>
+                        <ColorCategorySelect categories={categories} value={addOptForm.category_id} onChange={(v) => setAddOptForm({ ...addOptForm, category_id: v })} />
                       </div>
                       <div className="d-flex gap-1">
                         <Button size="sm" onClick={() => handleAddOpt(group.color_group_id)}>Add</Button>
@@ -3526,9 +3577,9 @@ function ColorEditor({ featureId, groups, onRefresh }) {
   );
 }
 
-function ColorSwatch({ opt, groupId, onUpdate, onDelete }) {
+function ColorSwatch({ opt, groupId, categories = [], onUpdate, onDelete }) {
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ name: opt.name, hex_code: opt.hex_code, upcharge: opt.upcharge });
+  const [form, setForm] = useState({ name: opt.name, hex_code: opt.hex_code, upcharge: opt.upcharge, category_id: opt.category_id ?? "" });
 
   if (editing) {
     return (
@@ -3540,8 +3591,11 @@ function ColorSwatch({ opt, groupId, onUpdate, onDelete }) {
           <input type="color" className="form-control form-control-sm form-control-color" value={form.hex_code} onChange={(e) => setForm({ ...form, hex_code: e.target.value })} />
           <input className="form-control form-control-sm" placeholder="Upcharge" value={form.upcharge} onChange={(e) => setForm({ ...form, upcharge: e.target.value })} style={{ width: 80 }} />
         </div>
+        <div className="mb-1">
+          <ColorCategorySelect categories={categories} value={form.category_id} onChange={(v) => setForm({ ...form, category_id: v })} />
+        </div>
         <div className="d-flex gap-1">
-          <Button size="sm" onClick={() => { onUpdate({ ...opt, name: form.name, hex_code: form.hex_code, upcharge: parseFloat(form.upcharge) || 0 }, groupId); setEditing(false); }}>Save</Button>
+          <Button size="sm" onClick={() => { onUpdate({ ...opt, name: form.name, hex_code: form.hex_code, upcharge: parseFloat(form.upcharge) || 0, category_id: form.category_id ? Number(form.category_id) : null }, groupId); setEditing(false); }}>Save</Button>
           <Button size="sm" variant="secondary" onClick={() => setEditing(false)}>Cancel</Button>
           <Button size="sm" variant="danger" onClick={() => onDelete(opt.color_option_id, groupId)}>Delete</Button>
         </div>
@@ -3550,7 +3604,7 @@ function ColorSwatch({ opt, groupId, onUpdate, onDelete }) {
   }
 
   return (
-    <div className="text-center" style={{ cursor: "pointer" }} title={`${opt.name} (${opt.hex_code})${Number(opt.upcharge) > 0 ? ` +$${opt.upcharge}` : ""}`} onClick={() => { setEditing(true); setForm({ name: opt.name, hex_code: opt.hex_code, upcharge: opt.upcharge }); }}>
+    <div className="text-center" style={{ cursor: "pointer" }} title={`${opt.name} (${opt.hex_code})${Number(opt.upcharge) > 0 ? ` +$${opt.upcharge}` : ""}`} onClick={() => { setEditing(true); setForm({ name: opt.name, hex_code: opt.hex_code, upcharge: opt.upcharge, category_id: opt.category_id ?? "" }); }}>
       <div style={{ width: 36, height: 36, borderRadius: "50%", background: opt.hex_code, border: "2px solid #ccc", margin: "0 auto" }} />
       <div className="small text-truncate" style={{ maxWidth: 60, fontSize: "0.65rem" }}>{opt.name}</div>
       {Number(opt.upcharge) > 0 && <div style={{ fontSize: "0.6rem" }} className="text-muted">+${opt.upcharge}</div>}

@@ -8,11 +8,12 @@
 // rolls up toward the top when `open` (smooth lerp) while the frame and
 // guide rails stay fixed. `wallColor` is accepted for API compatibility
 // (Opening3D always passes it) but intentionally unused — the roll-up
-// door keeps its white look regardless of the wall color.
+// door keeps its white look regardless of the wall color. `doorColor` (hex)
+// colors the curtain only; empty = the white reference look.
 // Props: width (ow), height (oh) in scene units; optional wallColor/open.
 // ═══════════════════════════════════════════════════════════
 
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import FrameShell from "../shared/FrameShell";
 import { createRollupSlatTexture, ROLLUP_SLAT_TILE } from "../shared/wallRibTexture";
@@ -24,15 +25,16 @@ const RAIL_COLOR = "#D0D0D0";       // slim guide rails
 const BOTTOM_BAR_COLOR = "#CFCFCF"; // bottom seal bar
 const FRAME_T_ROLLUP = 0.05;        // wider casing (~3.5in) per reference
 
-export default function RollupDoor({ ow, oh, wallColor = null, open = false }) {
+export default function RollupDoor({ ow, oh, wallColor = null, doorColor = null, open = false }) {
   const railW = ow * 0.032;
 
   // Slat curtain texture — fine horizontal slats at a fixed real-world pitch.
   const slatTex = useMemo(() => {
-    const t = createRollupSlatTexture(CURTAIN_COLOR);
+    const t = doorColor ? createRollupSlatTexture(doorColor, 0.25) : createRollupSlatTexture(CURTAIN_COLOR);
     t.repeat.set(1, oh / ROLLUP_SLAT_TILE);
     return t;
-  }, [oh]);
+  }, [oh, doorColor]);
+  useEffect(() => () => { slatTex.dispose(); }, [slatTex]);
 
   // Rolling leaf — the panel shrinks toward its top edge as it opens, reading
   // like a roll-up curtain coiling above the opening.

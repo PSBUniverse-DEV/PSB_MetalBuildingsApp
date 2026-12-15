@@ -16,6 +16,7 @@ import {
   importSnowLoads,
 } from "../data/snowLoadConfig.actions";
 import { listLegTypes, createLegType, updateLegType, deleteLegType } from "../data/legTypes.actions";
+import { ColorGroupsSection, ColorCategoriesSection } from "../components/ColorSetupSections";
 
 // Master Data → Documents: one table row per document type
 // (data/documentTypes.js). Files are managed in a modal (FileAttachments).
@@ -3946,6 +3947,8 @@ export default function MetalMasterDataConfigView({ regions, zipCodes, categorie
     { key: "documents", title: "Documents", meta: "Stored PDFs (e.g. Purchaser Agreement)", pending: false },
     { key: "snow-load", title: "Snow Load", meta: "Snow load (psf) per ZIP", pending: false },
     { key: "leg-types", title: "Leg Types", meta: "Leg types for Leg Height pricing", pending: false },
+    { key: "color-groups", title: "Color Groups", meta: "Roof, trim, siding and other color groups", pending: false },
+    { key: "color-categories", title: "Color Categories", meta: "Standard, premium and other color sections", pending: false },
   ];
 
   const sideNavDisabled =
@@ -4123,6 +4126,10 @@ export default function MetalMasterDataConfigView({ regions, zipCodes, categorie
             <SnowLoadSection />
           ) : activeSection === "leg-types" ? (
             <LegTypesSection />
+          ) : activeSection === "color-groups" ? (
+            <ColorGroupsSection key="color-groups" />
+          ) : activeSection === "color-categories" ? (
+            <ColorCategoriesSection key="color-categories" />
           ) : activeSection === "documents" ? (
             <DocumentsSection />
           ) : activeSection === "custom-adjustments" ? (

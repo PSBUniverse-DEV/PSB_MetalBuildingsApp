@@ -6,7 +6,7 @@
 
 import { Canvas, useThree, useFrame } from "@react-three/fiber";
 import { OrbitControls, Line, Html } from "@react-three/drei";
-import { useMemo, useRef, useEffect, useState, useCallback } from "react";
+import { createContext, useContext, useMemo, useRef, useEffect, useState, useCallback } from "react";
 import * as THREE from "three";
 import { createRibPanelGeometry, createRidgeCapGeometry, ribHeightAtSlopeDist, RIB_MAX_HEIGHT } from "../3d/roof/ribPanelGeometry";
 import { WalkInDoor, PrehungExteriorDoor, PrehungLightDoor, SteelDoor, RollupDoor, Window, SinglePaneGridWindow, Frameout, Vent } from "../3d";
@@ -260,6 +260,8 @@ export default function BuildingPreview({
   // "vertical" keeps the ribs running down the slope (default).
   roofPanelDir = "vertical",
   roofColor = "#cc0000", wallColor = "#e0e0e0", twoToneColor = null, trimColor = TRIM_COLOR, storage = null,
+  // Roll-up door curtain color (hex); null = the default white door.
+  rollupDoorColor = null,
   leantos = [], openings = {},
   // Rain gutters — driven by the configurator's Gutters / Rain Gutters /
   // Number of Downspouts selections: "none" | "left" | "right" | "both".
@@ -766,6 +768,7 @@ export default function BuildingPreview({
           fitBox={fitBox} autoFit={viewMode !== "top" && !highlightedWall} />
 
         {/* Building (mirrored on X — see MIRROR_X): Left shows on the viewer's left. */}
+        <RollupDoorColorContext.Provider value={rollupDoorColor}>
         <group scale={[MIRROR_X, 1, 1]}>
         <InstallationSurface footprint={footprint} surface={installationSurface} />
         {grid.monoSlope ? (
@@ -788,6 +791,7 @@ export default function BuildingPreview({
         ))}
         {display.labels && <WallLabels grid={grid} />}
         </group>
+        </RollupDoorColorContext.Provider>
         {/* Outside the mirror so the logo text reads correctly. */}
         {display.watermark && <FloorWatermark footprint={viewFootprint} maxDim={maxDim} />}
         <ViewCaptureBridge onCaptureReady={onCaptureReady} captureRef={perspectiveCaptureRef} grid={grid} maxDim={maxDim} bounds={captureBounds} />
@@ -3570,7 +3574,11 @@ const STEEL_DOOR_NAME = /\bsteel(?:\s+security)?\s+door\b/i;
 const MOBILE_HOME_DOOR_NAME = /\bmobile\s+home\s+door\b/i;
 const SINGLE_PANE_WHITE_GRID_WINDOW_NAME = /\bsingle\s+pane\b.*\bwhite\b.*\bgrid\b/i;
 
+// One color for every roll-up door (main walls, Center Storage and lean-tos).
+const RollupDoorColorContext = createContext(null);
+
 function Opening3D({ ow, oh, type, itemName = "", wallColor = null, open = false, flip = false }) {
+  const rollupDoorColor = useContext(RollupDoorColorContext);
   // Product-specific reference designs; every other walk-in variant keeps the
   // existing renderer. Item names are forwarded for both faces on every wall.
   if (type === "door" && (STEEL_DOOR_NAME.test(itemName) || MOBILE_HOME_DOOR_NAME.test(itemName))) {
@@ -3586,7 +3594,7 @@ function Opening3D({ ow, oh, type, itemName = "", wallColor = null, open = false
     case "window":       return SINGLE_PANE_WHITE_GRID_WINDOW_NAME.test(itemName)
       ? <SinglePaneGridWindow ow={ow} oh={oh} />
       : <Window ow={ow} oh={oh} />;
-    case "rollup_door":  return <RollupDoor ow={ow} oh={oh} wallColor={wallColor} open={open} />;
+    case "rollup_door":  return <RollupDoor ow={ow} oh={oh} wallColor={wallColor} doorColor={rollupDoorColor} open={open} />;
     case "frameout":     return <Frameout ow={ow} oh={oh} wallColor={wallColor} />;
     case "vent":         return <Vent ow={ow} oh={oh} />;
     default:             return <WalkInDoor ow={ow} oh={oh} wallColor={wallColor} open={open} flip={flip} />;
