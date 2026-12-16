@@ -782,7 +782,7 @@ export default function BuildingPreview({
             <TrimSystem grid={grid} roofStyle={roofStyle} trimColor={trimColor} />
           </>
         )}
-        <StorageSystem grid={grid} storage={storage} walls={walls} wallColor={wallColor} twoToneColor={twoToneColor} sidingDirection={sidingDirection} verticalSiding={isStepDown} onWallSelect={onWallSelect} selectedWall={selectedWall} onMoveOpening={onMoveOpening} onSelectOpening={onSelectOpening} selectedOpening={selectedOpening} />
+        <StorageSystem grid={grid} trimColor={trimColor} storage={storage} walls={walls} wallColor={wallColor} twoToneColor={twoToneColor} sidingDirection={sidingDirection} verticalSiding={isStepDown} onWallSelect={onWallSelect} selectedWall={selectedWall} onMoveOpening={onMoveOpening} onSelectOpening={onSelectOpening} selectedOpening={selectedOpening} />
         {(onWallSelect || selectedWall) && <CenterWallSelection grid={grid} walls={panelWalls} onSelect={onWallSelect} selectedWall={selectedWall} />}
         <GutterSystem grid={grid} roofStyle={roofStyle} walls={walls} sides={gutters} downspouts={downspoutCount} />
         <WallOpenings grid={grid} openings={openings} wallColor={wallColor} onMoveOpening={onMoveOpening} onSelectOpening={onSelectOpening} selectedOpening={selectedOpening} />
@@ -1498,6 +1498,9 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {} }) {
   const hasBack = !!walls.back;
   const hasAnyWall = hasLeft || hasRight || hasFront || hasBack;
   const isFullyEnclosed = hasLeft && hasRight && hasFront && hasBack;
+  // Side walls that are only a panel at the top, open below.
+  const leftTopOnly = parsePanelBand(walls.left) != null;
+  const rightTopOnly = parsePanelBand(walls.right) != null;
 
   // ─── Straight members (posts, braces, secondary) ───────
   const members = useMemo(() => {
@@ -1655,6 +1658,11 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {} }) {
     const railY = BASE_RAIL_TUBE / 2;
     if (!hasLeft)  m.push({ s: [-halfW, railY, zF], e: [-halfW, railY, zB], t: BASE_RAIL_TUBE });
     if (!hasRight) m.push({ s: [halfW, railY, zF], e: [halfW, railY, zB], t: BASE_RAIL_TUBE });
+    // A top panel (RV Cover: 3') leaves the foot open, so the rail still shows.
+    // Same size as the posts, so it sits flush with them.
+    const slimY = MAIN_TUBE / 2;
+    if (leftTopOnly)  m.push({ s: [-halfW, slimY, zF], e: [-halfW, slimY, zB], t: MAIN_TUBE });
+    if (rightTopOnly) m.push({ s: [halfW, slimY, zF], e: [halfW, slimY, zB], t: MAIN_TUBE });
 
     // Ridge beam — defines the roofline on standard styles. Truss-frame
     // styles that want zigzag frames only (Commercial) drop it via
@@ -1758,7 +1766,7 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {} }) {
       }
     }
     return m;
-  }, [l, h, halfW, roofPeak, slopeDirX, slopeDirY, preset, bayPositions, hasLeft, hasRight, hasFront, hasBack, hasAnyWall, isFullyEnclosed, openings]);
+  }, [l, h, halfW, roofPeak, slopeDirX, slopeDirY, preset, bayPositions, hasLeft, hasRight, hasFront, hasBack, hasAnyWall, isFullyEnclosed, leftTopOnly, rightTopOnly, openings]);
 
   return (
     <group>
@@ -2233,9 +2241,10 @@ function SideWallPanel({ x, y, h, l, color, opacity, sidingDirection = "vertical
 
 // ─── END WALL MESH (pentagon / gable / two-tone) ───────────
 
-function EndWallMesh({ w, h, roofPeak, z, type, color, opacity, twoToneColor = null, splitY = 0, sidingDirection = "vertical", ribSiding = false, holes = [] }) {
-  // Offset end wall slightly outward so it covers the frame tubes
-  const sign = z > 0 ? 1 : -1;
+function EndWallMesh({ w, h, roofPeak, z, faceSign = null, type, color, opacity, twoToneColor = null, splitY = 0, sidingDirection = "vertical", ribSiding = false, holes = [] }) {
+  // Offset end wall slightly outward so it covers the frame tubes.
+  // faceSign: which way it faces when it is not an outer wall (storage partition).
+  const sign = faceSign ?? (z > 0 ? 1 : -1);
   const wallZ = z + sign * (MAIN_TUBE * 0.6);
 
   // Opening cutouts — only the full-pentagon and two-tone variants have
@@ -2588,7 +2597,7 @@ function storageWorldSide(loc) {
 // from WallPanels (this system owns that cladding) while FrameSystem still
 // sees it as clad, so the members behind the cladding stay hidden.
 
-function StorageSystem({ grid, storage, walls = {}, wallColor, twoToneColor, sidingDirection = "vertical", verticalSiding = false, onWallSelect = null, selectedWall = null, onMoveOpening = null, onSelectOpening = null, selectedOpening = null }) {
+function StorageSystem({ grid, trimColor = TRIM_COLOR, storage, walls = {}, wallColor, twoToneColor, sidingDirection = "vertical", verticalSiding = false, onWallSelect = null, selectedWall = null, onMoveOpening = null, onSelectOpening = null, selectedOpening = null }) {
   const { w, l, h, hLow, halfW, roofPeak, monoSlope } = grid;
   const loc = storageWorldSide(storage?.location);
   const depthFt = Number(storage?.depthFt);
@@ -2740,10 +2749,11 @@ function StorageSystem({ grid, storage, walls = {}, wallColor, twoToneColor, sid
   const rightCapItems = openingsMap.right_end || [];
   const innerHoles = openingHoles(innerItems, w, h + roofPeak, false);
   const outerHoles = openingHoles(outerItems, w, h + roofPeak, false);
-  const leftCapX = halfW - 0.02;
-  const rightCapX = -(halfW - 0.02);
-  const leftCapH = roofYAt(leftCapX);
-  const rightCapH = roofYAt(rightCapX);
+  // Side walls sit just outside the posts and base rail, like the main walls.
+  const leftCapX = halfW + OUT;
+  const rightCapX = -(halfW + OUT);
+  const leftCapH = roofYAt(halfW);
+  const rightCapH = roofYAt(-halfW);
   const leftCapHoles = openingHoles(leftCapItems, capPw, leftCapH, true);
   const rightCapHoles = openingHoles(rightCapItems, capPw, rightCapH, true);
   const hasLeftCap = !abutsClad(walls.right);
@@ -2762,7 +2772,7 @@ function StorageSystem({ grid, storage, walls = {}, wallColor, twoToneColor, sid
       {monoSlope ? (
         <MonoEndWall w={w} hTall={h} hShort={hLow} z={zInner} type="enclosed" color={panelColor} twoToneColor={twoToneColor} splitY={wainscotSplit(hLow)} sidingDirection={sidingDirection} />
       ) : (
-        <EndWallMesh w={w} h={h} roofPeak={roofPeak} z={zInner} type="enclosed" color={panelColor} opacity={1} twoToneColor={twoToneColor} splitY={wainscotSplit(h)} sidingDirection={sidingDirection} ribSiding={ribSiding} holes={innerHoles} />
+        <EndWallMesh w={w} h={h} roofPeak={roofPeak} z={zInner} faceSign={-sign} type="enclosed" color={panelColor} opacity={1} twoToneColor={twoToneColor} splitY={wainscotSplit(h)} sidingDirection={sidingDirection} ribSiding={ribSiding} holes={innerHoles} />
       )}
       {openingSet("inner", innerItems, w, h, (off, y) => ({ pos: [off, y, zInner - sign * Z_OFFSET], rot: [0, sign > 0 ? Math.PI : 0, 0] }), "x", [0, 0, 1], -zInner)}
       {openingSet("outer", outerItems, w, h, (off, y) => ({ pos: [off, y, zOuter + sign * Z_OFFSET], rot: [0, sign > 0 ? 0 : Math.PI, 0] }), "x", [0, 0, 1], -zOuter)}
@@ -2788,8 +2798,15 @@ function StorageSystem({ grid, storage, walls = {}, wallColor, twoToneColor, sid
       {openingSet("left_end", leftCapItems, capPw, leftCapH, (off, y) => ({ pos: [leftCapX + Z_OFFSET, y, capZ + off], rot: [0, Math.PI / 2, 0] }), "z", [1, 0, 0], -leftCapX)}
       {openingSet("right_end", rightCapItems, capPw, rightCapH, (off, y) => ({ pos: [rightCapX - Z_OFFSET, y, capZ + off], rot: [0, -Math.PI / 2, 0] }), "z", [1, 0, 0], -rightCapX)}
       {/* Corner legs at both ends of the partition */}
-      <SteelTube start={[leftCapX, 0, zInner]} end={[leftCapX, leftCapH, zInner]} size={MAIN_TUBE} />
-      <SteelTube start={[rightCapX, 0, zInner]} end={[rightCapX, rightCapH, zInner]} size={MAIN_TUBE} />
+      <SteelTube start={[halfW, 0, zInner]} end={[halfW, leftCapH, zInner]} size={MAIN_TUBE} />
+      <SteelTube start={[-halfW, 0, zInner]} end={[-halfW, rightCapH, zInner]} size={MAIN_TUBE} />
+      {/* Corner trim where the storage has its own side walls */}
+      {[zInner, sign * l / 2].map((z) => (
+        <group key={z}>
+          {hasLeftCap && <SteelTube start={[halfW, 0, z]} end={[halfW, leftCapH, z]} size={MAIN_TUBE * 1.5} color={trimColor} />}
+          {hasRightCap && <SteelTube start={[-halfW, 0, z]} end={[-halfW, rightCapH, z]} size={MAIN_TUBE * 1.5} color={trimColor} />}
+        </group>
+      ))}
     </group>
   );
 }

@@ -505,17 +505,64 @@ export function resolveStyleKey(style) {
 // walls: 3D wall types, resolved to "Custom" panel rows ("top_3" = Top 3' panel).
 // colors: color group name → color option name.
 const RV_COVER_SETUP = {
+  // Base structure prices and sizes come from this style's rows (by name).
+  basePriceStyle: "A Frame Carport",
+  // Starting roof pitch; the customer can change it.
+  roofPitch: "3/12",
   walls: { front: "gable", back: "gable", left: "top_3", right: "top_3" },
   colors: {
-    Roof: "Copper Metallic",
+    // Same shade as the A Frame Carport's default roof.
+    Roof: "#C89B68",
     Trim: "White",
-    Siding: "Copper Metallic",
+    Siding: "#C89B68",
   },
 };
+
+// ─── UTILITY DEFAULT DESIGN ─────────────────────────────
+// Open carport in front, 15' enclosed storage at the back with an 8x8 roll-up
+// door. Matched on the style NAME. Size and overhang come from metal_s_style.
+const UTILITY_SETUP = {
+  // Base structure prices and sizes come from this style's rows (by name).
+  basePriceStyle: "A Frame Carport",
+  wallMode: "open",
+  roofPitch: "3/12",
+  // Color group name → color option name or exact hex value.
+  colors: {
+    Roof: "Charcoal",
+    Trim: "White",
+    Siding: "Charcoal",
+    "Rollup Door": "Bright White",
+  },
+  // Feature name → feature option name. Names not found are skipped.
+  addons: {
+    Trusses: "Standard",
+    Brace: "Standard Brace",
+    "Engineer Certified": "125 MPH / 35 PSF",
+  },
+  // Center Storage; doors go on its inner wall (posFt: feet right of center).
+  storage: {
+    location: "back",
+    depthFt: 15,
+    doors: [{ type: "rollup_door", widthFt: 8, heightFt: 8, posFt: 1 }],
+  },
+};
+
+/**
+ * The style_id whose base structure prices a style uses: its own, or the style
+ * named in its design (RV Cover → A Frame Carport). Falls back to its own when
+ * that style is not found.
+ */
+export function getBasePriceStyleId(style, styles = []) {
+  const clean = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const wanted = clean(getStyleDefaultSetup(style)?.basePriceStyle);
+  const source = wanted ? styles.find((s) => clean(s.name) === wanted) : null;
+  return (source ?? style)?.style_id ?? null;
+}
 
 /** Starting design (walls, colors, openings, ...) for a metal_s_style row. */
 export function getStyleDefaultSetup(style) {
   if (/\brv\b/i.test(String(style?.name ?? ""))) return RV_COVER_SETUP;
+  if (/\butility\b/i.test(String(style?.name ?? ""))) return UTILITY_SETUP;
   return getStyleProfile(resolveStyleKey(style)).defaultSetup ?? null;
 }
 
@@ -526,6 +573,8 @@ export function getStyleDefaultSetup(style) {
  */
 export function getDefaultWallMode(style) {
   if (resolveStyleKey(style) === "loafing_shed") return "enclosed";
+  const setupMode = getStyleDefaultSetup(style)?.wallMode; // Utility: open
+  if (setupMode) return setupMode;
   return style?.has_walls ? "enclosed" : "open";
 }
 

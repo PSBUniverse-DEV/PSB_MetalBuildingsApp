@@ -916,7 +916,7 @@ export function lookupWallPanelPrices({ panelPricing = [], panelTypes = [], pane
  * Region preference: region-linked rows win over unrestricted rows, then exact
  * siding style over wildcard, then exact height over wildcard.
  */
-export function lookupWallPanelPrice({ panelPricing = [], panelTypes = [], panelPriceRegions = {}, featureId, regionId, locationType = "end", keyword = "closed", width, height, sidingStyle = "", roundUpSpan = false }) {
+export function lookupWallPanelPrice({ panelPricing = [], panelTypes = [], panelPriceRegions = {}, featureId, regionId, locationType = "end", keyword = "closed", width, height, sidingStyle = "", roundUpSpan = false, prorate = false }) {
   let span = Number(width);
   const h = Number(height);
   const rid = regionId == null || regionId === "" ? null : Number(regionId);
@@ -998,7 +998,13 @@ export function lookupWallPanelPrice({ panelPricing = [], panelTypes = [], panel
   const exact = pool.find((row) => row.height != null && Number(row.height) === h);
   if (exact) pool = [exact];
 
-  return Number(pool[0].price ?? 0);
+  const price = Number(pool[0].price ?? 0);
+  // prorate: charge only the part of the row's full width that is used
+  // (a 15' wall on a 0-20' row = 15/20 of its price).
+  const fullWidth = Number(pool[0].max_width ?? pool[0].width);
+  const usedWidth = Number(width);
+  if (prorate && usedWidth > 0 && fullWidth > usedWidth) return round2((price * usedWidth) / fullWidth);
+  return price;
 }
 
 // ─── FEATURE RATE LOOKUP (metal_m_feature_rate) ─────────────

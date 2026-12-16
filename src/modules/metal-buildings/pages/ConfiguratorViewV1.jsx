@@ -48,7 +48,7 @@ import {
 } from "../data/metalBuildings.data";
 import EstimateDetailsDrawer from "../components/EstimateDetailsDrawer";
 import { buildEstimate } from "../components/estimateDrawer.utils";
-import { getStyleProfile, isFeatureAllowed, isAccessoryAllowed, resolveStyleKey, getDefaultWallMode, getStyleDefaultSetup } from "../data/styleProfiles";
+import { getStyleProfile, isFeatureAllowed, isAccessoryAllowed, resolveStyleKey, getDefaultWallMode, getStyleDefaultSetup, getBasePriceStyleId } from "../data/styleProfiles";
 import { getStyleIconPath } from "../data/styleIcons";
 import { parseOpening, resolveOpeningType } from "../data/openings";
 import { loadConfiguratorData, findRegionByZipCode, addZipCodeAction, lookupZipDetailsAction, lookupRegionBasePrice, lookupRoofStyleBasePrice, lookupLeantoBasePrice, lookupConnectionFee, lookupLegHeightPrice, findSnowLoadByZipCode, addSnowLoadForZipCode, findSnowLoadRateByWidth } from "../data/metalBuildings.actions";
@@ -237,6 +237,18 @@ const STORAGE_DEPTHS = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 // Center Storage opening buckets — one list per selectable storage wall.
 const EMPTY_STORAGE_OPENINGS = { outer: [], inner: [], front_end: [], back_end: [], left_end: [], right_end: [] };
+
+// Starting Center Storage of a style's design (Utility), or no storage.
+function buildDefaultStorage(style, doorWindowItems) {
+  const storage = getStyleDefaultSetup(style)?.storage;
+  const doors = (storage?.doors ?? []).map((door) => ({ ...door, wall: "front" }));
+  return {
+    added: !!storage,
+    location: storage?.location ?? "none",
+    depthFt: storage?.depthFt ?? 9,
+    openings: { ...EMPTY_STORAGE_OPENINGS, inner: resolveDefaultOpenings(doorWindowItems, doors).front },
+  };
+}
 
 // Storage wall keys — used to route 3D drag moves into the storageOpenings
 // bucket instead of the center-section doorWindowSelections bucket.
@@ -1015,6 +1027,11 @@ export default function ConfiguratorView({ data: initialData }) {
   const tripleWideWidth = tripleWideSize?.width;
   const tripleWideLength = tripleWideSize?.length;
   const tripleWideHeight = tripleWideSize?.height;
+  // Styles whose design also sets add-ons: Triple Wide and Utility.
+  const appliesSetupAddons = isTripleWideStyle || !!getStyleDefaultSetup(selectedStyle)?.storage;
+
+  // Style whose base structure rows are used (RV Cover → A Frame Carport).
+  const priceStyleId = getBasePriceStyleId(selectedStyle, styles);
 
   const handleStyleChange = (styleId) => {
     setSelectedStyleId(styleId);
@@ -1023,8 +1040,8 @@ export default function ConfiguratorView({ data: initialData }) {
   // Dimension values for current style. The style's metal_s_style defaults are
   // merged into the offered lists so the SIZE selectors can always display the
   // applied default size.
-  const widths = useMemo(() => mergeDimValue(mergeDimValue(getUniqueDimensionValues(matrixPrices, baseFeatureId, selectedStyleId, "width"), selectedStyle?.default_width), tripleWideWidth), [matrixPrices, baseFeatureId, selectedStyleId, selectedStyle, tripleWideWidth]);
-  const lengths = useMemo(() => mergeDimValue(mergeDimValue(getUniqueDimensionValues(matrixPrices, baseFeatureId, selectedStyleId, "length"), selectedStyle?.default_length), tripleWideLength), [matrixPrices, baseFeatureId, selectedStyleId, selectedStyle, tripleWideLength]);
+  const widths = useMemo(() => mergeDimValue(mergeDimValue(getUniqueDimensionValues(matrixPrices, baseFeatureId, priceStyleId, "width"), selectedStyle?.default_width), tripleWideWidth), [matrixPrices, baseFeatureId, priceStyleId, selectedStyle, tripleWideWidth]);
+  const lengths = useMemo(() => mergeDimValue(mergeDimValue(getUniqueDimensionValues(matrixPrices, baseFeatureId, priceStyleId, "length"), selectedStyle?.default_length), tripleWideLength), [matrixPrices, baseFeatureId, priceStyleId, selectedStyle, tripleWideLength]);
   const heights = useMemo(() => mergeDimValue(mergeDimValue(getLegHeightValues(legHeightPrices, baseFeatureId, selectedStyleId), selectedStyle?.default_height), tripleWideHeight), [legHeightPrices, baseFeatureId, selectedStyleId, selectedStyle, tripleWideHeight]);
 
   // Default size comes from metal_s_style.default_width/default_length/
@@ -1151,7 +1168,14 @@ export default function ConfiguratorView({ data: initialData }) {
     const fixedRoofPitch = fixedPitchKey
       ? getStyleProfile(fixedPitchKey).structureDefaults?.roofPitch ?? null
       : null;
-    setRoofPitch(fixedRoofPitch ?? getRoofPitchOptionNames(features, options)[0] ?? "");
+    // A style's design can set the starting pitch (RV Cover: 3/12). It is matched
+    // to the listed options, so "3/12" and "3:12" both work.
+    const pitchNames = getRoofPitchOptionNames(features, options);
+    const setupPitch = getStyleDefaultSetup(selectedStyle)?.roofPitch;
+    const designPitch = setupPitch
+      ? pitchNames.find((p) => normalizePitchName(p) === normalizePitchName(setupPitch))
+      : null;
+    setRoofPitch(fixedRoofPitch ?? designPitch ?? pitchNames[0] ?? "");
     setRoofOverhang(buildDefaultRoofOverhangAddOn(features, options, selectedStyle)?.description ?? DEFAULT_ROOF_OVERHANG);
     setRoofOverhangMultiplier(0);
     setRoofPitchMultiplier(0);
@@ -1317,9 +1341,9 @@ export default function ConfiguratorView({ data: initialData }) {
     const panelUpgradeDefault = buildPanelUpgradeDefault(features, options);
     if (panelUpgradeDefault) initial[panelUpgradeDefault.featureId] = panelUpgradeDefault;
     // Triple Wide: apply the profile defaultSetup.addons (Trusses + Engineer
-    // Certified) on first load.
-    if (isTripleWideStyle) {
-      Object.assign(initial, resolveDefaultAddOns(features, options, getStyleProfile(resolveStyleKey(selectedStyle)).defaultSetup?.addons));
+    // Certified) on first load. Utility does the same.
+    if (appliesSetupAddons) {
+      Object.assign(initial, resolveDefaultAddOns(features, options, getStyleDefaultSetup(selectedStyle)?.addons));
     }
     return initial;
   });
@@ -1358,9 +1382,9 @@ export default function ConfiguratorView({ data: initialData }) {
       };
     }
     // Triple Wide: merge the profile defaultSetup.addons (Trusses + Engineer
-    // Certified) into the DB style defaults.
-    if (isTripleWideStyle) {
-      Object.assign(newAddOns, resolveDefaultAddOns(features, options, getStyleProfile(resolveStyleKey(selectedStyle)).defaultSetup?.addons));
+    // Certified) into the DB style defaults. Utility does the same.
+    if (appliesSetupAddons) {
+      Object.assign(newAddOns, resolveDefaultAddOns(features, options, getStyleDefaultSetup(selectedStyle)?.addons));
     }
     // Default installation surface to "Concrete" whenever defaults are reset
     const surfaceDefault = buildInstallationSurfaceDefault(features, options);
@@ -1398,7 +1422,7 @@ export default function ConfiguratorView({ data: initialData }) {
   // gauges quickly).
   const basePriceReqRef = useRef(0);
   const fetchRegionBasePrice = useCallback(async (framingId) => {
-    if (!selectedRegion || !baseFeatureId || !selectedStyleId) {
+    if (!selectedRegion || !baseFeatureId || !priceStyleId) {
       setRegionBasePriceResult(null);
       return;
     }
@@ -1407,7 +1431,7 @@ export default function ConfiguratorView({ data: initialData }) {
       const result = await lookupRegionBasePrice({
         featureId: baseFeatureId,
         regionId: selectedRegion.region_id,
-        styleId: selectedStyleId,
+        styleId: priceStyleId,
         width,
         length,
         framingId,
@@ -1418,7 +1442,7 @@ export default function ConfiguratorView({ data: initialData }) {
     } catch (err) {
       if (reqId === basePriceReqRef.current) setRegionBasePriceResult(null);
     }
-  }, [selectedRegion, baseFeatureId, selectedStyleId, width, length, roofing]);
+  }, [selectedRegion, baseFeatureId, priceStyleId, width, length, roofing]);
 
   // ─── FRAMING GAUGE EVENT ─────────────────────────────────
   // Explicit event wiring: selecting a gauge immediately triggers the base
@@ -1482,11 +1506,12 @@ export default function ConfiguratorView({ data: initialData }) {
   }, [collapsedLeantos]);
 
   // ─── STORAGE STATE (Center Storage — UI only, not wired to pricing/3D yet) ──
-  const [storageAdded, setStorageAdded] = useState(false);
-  const [storageLocation, setStorageLocation] = useState("none");
+  const [initStorage] = useState(() => buildDefaultStorage(selectedStyle, doorWindowItems));
+  const [storageAdded, setStorageAdded] = useState(initStorage.added);
+  const [storageLocation, setStorageLocation] = useState(initStorage.location);
   const [storageCollapsed, setStorageCollapsed] = useState(false);
-  const [storageDepth, setStorageDepth] = useState(9);
-  const [storageOpenings, setStorageOpenings] = useState(() => ({ ...EMPTY_STORAGE_OPENINGS }));
+  const [storageDepth, setStorageDepth] = useState(initStorage.depthFt);
+  const [storageOpenings, setStorageOpenings] = useState(initStorage.openings);
   // Center Storage preview config -- geometry plus its inner-wall openings.
   const storageConfig = useMemo(
     () => (storageAdded && storageLocation !== "none" ? { location: storageLocation, depthFt: storageDepth, openings: storageOpenings } : null),
@@ -1927,7 +1952,7 @@ export default function ConfiguratorView({ data: initialData }) {
     const locationType = isSide ? "side" : "end";
     const capLocationType = isSide ? "end" : "side";
 
-    const priceOf = (wallSpan, wallHeight, type, roundUpSpan = false) =>
+    const priceOf = (wallSpan, wallHeight, type, roundUpSpan = false, prorate = false) =>
       lookupWallPanelPrice({
         panelPricing,
         panelTypes,
@@ -1939,13 +1964,16 @@ export default function ConfiguratorView({ data: initialData }) {
         width: wallSpan,
         height: wallHeight,
         roundUpSpan,
+        prorate,
       });
 
     const outer = priceOf(span, outerHeight, locationType);
     const inner = priceOf(span, innerHeight, locationType);
     // End caps span only the storage depth (e.g. 9'), usually narrower than
     // any wall pricing row — price them at the next available size up.
-    const cap = priceOf(depth, outerHeight, capLocationType, true);
+    // Front/back storage: the left and right sides are charged by the storage
+    // depth (15' of a 20' wall price = 15/20).
+    const cap = priceOf(depth, outerHeight, capLocationType, true, !isSide);
     const prices = isSide
       ? {
           rightSide: location === "right" ? outer : inner,
@@ -2393,11 +2421,12 @@ export default function ConfiguratorView({ data: initialData }) {
     setLeantos([]);
     setLeantoUiOptions({});
     setCollapsedLeantos({});
-    setStorageAdded(false);
-    setStorageLocation("none");
+    const newStorage = buildDefaultStorage(selectedStyle, doorWindowItems);
+    setStorageAdded(newStorage.added);
+    setStorageLocation(newStorage.location);
     setStorageCollapsed(false);
-    setStorageDepth(9);
-    setStorageOpenings({ inner: [] });
+    setStorageDepth(newStorage.depthFt);
+    setStorageOpenings(newStorage.openings);
     setActiveSection("center");
     setActiveWall("right");
     setEditingItemIdx(null);
@@ -4498,7 +4527,7 @@ export default function ConfiguratorView({ data: initialData }) {
           <div className="p-3">
             <div className="fw-semibold mb-2">Colors</div>
             <p className="psb-color-note mb-3">Actual colors may vary slightly from the screen color shown. Contact us for a sample.</p>
-            {colorGroups.filter((group) => isColorGroupVisible(group, walls3d, { hasRollupDoor })).map((group) => {
+            {colorGroups.filter((group) => isColorGroupVisible(group, { ...walls3d, storage: !!storageConfig }, { hasRollupDoor })).map((group) => {
               const groupOpts = colorOptions.filter((o) => o.color_group_id === group.color_group_id);
               const selectedOptId = colorSelections[group.color_group_id];
               const selectedOpt = resolveSelectedColorOption(groupOpts, group.color_group_id, selectedOptId);
