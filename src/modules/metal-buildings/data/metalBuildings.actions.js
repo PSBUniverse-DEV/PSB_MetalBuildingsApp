@@ -819,9 +819,16 @@ export async function lookupRoofStyleBasePrice({ roofStyle, width, length, regio
  * to the region win, rows with no region restrictions ("All regions") are the
  * fallback.
  *
+ * Optional:
+ *   roofStyle     — "Vertical" | "Horizontal": rows with that roof_stye win,
+ *                   then rows with none, then any (each size has one row per
+ *                   roof style).
+ *   roundUpLength — use the shortest listed length at or above the lean-to's
+ *                   (an 18' lean is priced as 20') when no exact row exists.
+ *
  * Returns { base_price, matrix_price_id, source } or null if no match.
  */
-export async function lookupLeantoBasePrice({ width, length, height, regionId }) {
+export async function lookupLeantoBasePrice({ width, length, height, regionId, roofStyle = null, roundUpLength = false }) {
   const supabase = getSupabaseAdmin();
 
   const safeWidth = Number(width);
@@ -849,7 +856,7 @@ export async function lookupLeantoBasePrice({ width, length, height, regionId })
     .eq("feature_id", leantoFeatureId)
     .eq("is_active", true)
     .or(`width.eq.${safeWidth},width.is.null`)
-    .or(`length.eq.${safeLength},length.is.null`);
+    .or(roundUpLength ? `length.gte.${safeLength},length.is.null` : `length.eq.${safeLength},length.is.null`);
   if (safeHeight != null) query = query.or(`height.eq.${safeHeight},height.is.null`);
   const { data: candidates, error } = await query;
   if (error) throw new Error(error.message);
@@ -865,8 +872,18 @@ export async function lookupLeantoBasePrice({ width, length, height, regionId })
   const unrestricted = rows.filter((r) => !(r.metal_m_region_price_matrix ?? []).length);
 
   const exactHeight = (r) => safeHeight != null && r.height != null && Number(r.height) === safeHeight;
-  const match = regionMapped.find(exactHeight) ?? regionMapped[0]
-    ?? unrestricted.find(exactHeight) ?? unrestricted[0] ?? null;
+  const bucket = regionMapped.length ? regionMapped : unrestricted;
+  // Roof style: same roof_stye → no roof_stye → any row.
+  const wantRoof = String(roofStyle ?? "").trim().toLowerCase();
+  const roofOf = (r) => String(r.roof_stye ?? "").trim().toLowerCase();
+  const sameRoof = wantRoof ? bucket.filter((r) => roofOf(r) === wantRoof) : [];
+  const noRoof = wantRoof ? bucket.filter((r) => !roofOf(r)) : [];
+  const roofPool = sameRoof.length ? sameRoof : noRoof.length ? noRoof : bucket;
+  // Shortest length at or above the lean-to's (a NULL length matches any).
+  const lenOf = (r) => (r.length == null ? safeLength : Number(r.length));
+  const shortest = roofPool.length ? Math.min(...roofPool.map(lenOf)) : null;
+  const lenPool = roofPool.filter((r) => lenOf(r) === shortest);
+  const match = lenPool.find(exactHeight) ?? lenPool[0] ?? null;
   if (!match) return null;
 
   return {
@@ -927,6 +944,51 @@ export async function lookupConnectionFee({ length, regionId }) {
   );
   const unrestricted = rows.filter((r) => !(r.metal_m_region_feature_option ?? []).length);
 
+  const match = regionMapped[0] ?? unrestricted[0] ?? null;
+  if (!match) return null;
+
+  return {
+    price: Number(match.price),
+    option_id: match.option_id,
+    name: match.name,
+    source: regionMapped.length ? "region" : "unrestricted",
+  };
+}
+
+/**
+ * Look up the Wraparound Corner fee (per wrapped lean-to corner) from
+ * metal_s_feature_option: the "Wraparound Corner" feature's active option.
+ * Region: options mapped to the region win; options with no region
+ * restrictions ("All regions") are the fallback.
+ *
+ * Returns { price, option_id, name, source } or null if no match.
+ */
+export async function lookupWrapCornerFee({ regionId }) {
+  const supabase = getSupabaseAdmin();
+
+  const { data: featureRows, error: featureErr } = await supabase
+    .from("metal_s_feature")
+    .select("feature_id, name, render_key")
+    .eq("is_active", true);
+  if (featureErr) throw new Error(featureErr.message);
+
+  const clean = (v) => String(v ?? "").toLowerCase().replace(/[^a-z]/g, "");
+  const feature = (featureRows ?? []).find((f) => clean(f.name) === "wraparoundcorner" || clean(f.render_key) === "wraparoundcorner");
+  if (!feature?.feature_id) return null;
+
+  const { data: candidates, error } = await supabase
+    .from("metal_s_feature_option")
+    .select("*, metal_m_region_feature_option(region_id)")
+    .eq("feature_id", feature.feature_id)
+    .eq("is_active", true)
+    .order("sort_order", { ascending: true });
+  if (error) throw new Error(error.message);
+
+  const rows = candidates ?? [];
+  const regionMapped = rows.filter((r) =>
+    (r.metal_m_region_feature_option ?? []).some((m) => m.region_id === regionId)
+  );
+  const unrestricted = rows.filter((r) => !(r.metal_m_region_feature_option ?? []).length);
   const match = regionMapped[0] ?? unrestricted[0] ?? null;
   if (!match) return null;
 

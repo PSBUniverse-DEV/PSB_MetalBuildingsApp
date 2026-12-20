@@ -35,6 +35,7 @@ import {
   buildDefaultRoofOverhangAddOn,
   parseOpeningDimensions,
   lookupCustomFrameoutPrice,
+  lookupRollupSealPrice,
   resolveDefaultColorSelections,
   resolveDefaultWallSelections,
   resolveSelectedColorOption,
@@ -50,8 +51,8 @@ import EstimateDetailsDrawer from "../components/EstimateDetailsDrawer";
 import { buildEstimate } from "../components/estimateDrawer.utils";
 import { getStyleProfile, isFeatureAllowed, isAccessoryAllowed, resolveStyleKey, getDefaultWallMode, getStyleDefaultSetup, getBasePriceStyleId } from "../data/styleProfiles";
 import { getStyleIconPath } from "../data/styleIcons";
-import { parseOpening, resolveOpeningType } from "../data/openings";
-import { loadConfiguratorData, findRegionByZipCode, addZipCodeAction, lookupZipDetailsAction, lookupRegionBasePrice, lookupRoofStyleBasePrice, lookupLeantoBasePrice, lookupConnectionFee, lookupLegHeightPrice, findSnowLoadByZipCode, addSnowLoadForZipCode, findSnowLoadRateByWidth } from "../data/metalBuildings.actions";
+import { parseOpening, resolveOpeningType, doorSwingOptions, doorSwingOf, ROLLUP_CORNERS, rollupCornersOf, ROLLUP_SEALS, ROLLUP_OPENERS, rollupSealOf, rollupOpenerOf, EASY_OPENER_FEE_NAME, hasRollupOpener } from "../data/openings";
+import { loadConfiguratorData, findRegionByZipCode, addZipCodeAction, lookupZipDetailsAction, lookupRegionBasePrice, lookupRoofStyleBasePrice, lookupLeantoBasePrice, lookupConnectionFee, lookupWrapCornerFee, lookupLegHeightPrice, findSnowLoadByZipCode, addSnowLoadForZipCode, findSnowLoadRateByWidth } from "../data/metalBuildings.actions";
 import useTaxRate from "../components/useTaxRate";
 import "./configuratorV1.css";
 
@@ -279,6 +280,8 @@ function applyOpeningMove(list, idx, posFt, sillFt, wallLenFt) {
 
 // ─── OPENING OVERLAP ───────────────────────────────────────
 const OPENING_GAP_FT = 0.5; // smallest gap left between two openings when dragging
+// Leg spacing along the side walls — matches BuildingPreviewV2's BAY_SPACING_FT.
+const LEG_SPACING_FT = 5;
 
 // Where each opening sits on its wall (feet), as the 3D view draws it.
 function openingBoxes(list, wallLenFt) {
@@ -1021,14 +1024,20 @@ export default function ConfiguratorView({ data: initialData }) {
   // Profile reference sizes that override the DB style defaults: Triple Wide
   // (30×30×10) and Loafing Shed (12×30×12). Names kept for the existing callers.
   // Free Standing Lean To (12×20×9×7) uses its profile size too.
+  // Straight Roof Barn sets its center size in its default design (by name).
   const tripleWideSize = (isTripleWideStyle || resolveStyleKey(selectedStyle) === "loafing_shed" || resolveStyleKey(selectedStyle) === "free_standing_lean_to")
     ? getStyleProfile(resolveStyleKey(selectedStyle)).defaultSetup?.size
-    : null;
+    : (getStyleDefaultSetup(selectedStyle)?.size ?? null);
   const tripleWideWidth = tripleWideSize?.width;
   const tripleWideLength = tripleWideSize?.length;
   const tripleWideHeight = tripleWideSize?.height;
   // Styles whose design also sets add-ons: Triple Wide and Utility.
-  const appliesSetupAddons = isTripleWideStyle || !!getStyleDefaultSetup(selectedStyle)?.storage;
+  // Straight Roof Barn: center and side lean-tos share one roof.
+  const straightRoof = !!getStyleDefaultSetup(selectedStyle)?.straightRoof;
+  // Styles whose design lists lean-tos (Wraparound Lean-Tos) also set add-ons.
+  const appliesSetupAddons = isTripleWideStyle || straightRoof || !!getStyleDefaultSetup(selectedStyle)?.storage || !!getStyleDefaultSetup(selectedStyle)?.leantos;
+  // A lean-to must be narrower than its host; on a straight roof it may be equal.
+  const leantoWidthFits = (v, host) => v < host || (straightRoof && v === host);
 
   // Style whose base structure rows are used (RV Cover → A Frame Carport).
   const priceStyleId = getBasePriceStyleId(selectedStyle, styles);
@@ -1518,9 +1527,14 @@ export default function ConfiguratorView({ data: initialData }) {
     [storageAdded, storageLocation, storageDepth, storageOpenings]
   ); // default 9' per the mockup
 
+  // Lean-to types mapped to the style. A style with none of its own uses the
+  // types of the style its base prices come from (Straight Roof Barn → A Frame
+  // Carport), so its default lean-tos still appear.
   const compatibleLeantoStyleIds = useMemo(() => {
-    return [...new Set((leantoCompat ?? []).filter((c) => c.style_id === selectedStyleId).map((c) => c.leanto_style_id))];
-  }, [leantoCompat, selectedStyleId]);
+    const idsFor = (styleId) => [...new Set((leantoCompat ?? []).filter((c) => c.style_id === styleId).map((c) => c.leanto_style_id))];
+    const own = idsFor(selectedStyleId);
+    return own.length || priceStyleId === selectedStyleId ? own : idsFor(priceStyleId);
+  }, [leantoCompat, selectedStyleId, priceStyleId]);
   const availableLeantoStyles = useMemo(() => {
     const seenNames = new Set();
     return (leantoStyles ?? []).filter((s) => {
@@ -1583,6 +1597,17 @@ export default function ConfiguratorView({ data: initialData }) {
     reloadPrices();
   };
   const [editingItemIdx, setEditingItemIdx] = useState(null);
+  // "Items on wall" panel: whole list open/closed, and the doors whose options
+  // (Door Swing) the user has collapsed — "<section>:<wall>:<idx>". Doors
+  // start expanded.
+  const [itemsOnWallOpen, setItemsOnWallOpen] = useState(true);
+  const [collapsedItemKeys, setCollapsedItemKeys] = useState(() => new Set());
+  const toggleItemOptions = (key) => setCollapsedItemKeys((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return next;
+  });
   // Open Custom Frameout panel: { idx (null = new item), width, height }.
   const [customFrameout, setCustomFrameout] = useState(null);
   const [constraintWarning, setConstraintWarning] = useState(null);
@@ -1681,7 +1706,9 @@ export default function ConfiguratorView({ data: initialData }) {
   // Load" (priced automatically from the delivery ZIP + width) and "Other
   // Fees" (shown in the Others tab — otherFeesFeatures below).
   // "Truss Bow" has its own Commercial-only Extra Bows section (below).
-  const HIDDEN_MATERIAL_FEATURES = new Set(["panel", "panels", "snow load", "other fees", "connection fee", "connection fees", "truss bow", "foam enclosure", "foam enclosure package"]);
+  // "Wraparound Corner" is priced automatically from the lean-to corner wraps.
+  // "Door Seal" is picked per roll-up door (Doors & Windows → Seal Options).
+  const HIDDEN_MATERIAL_FEATURES = new Set(["panel", "panels", "snow load", "other fees", "connection fee", "connection fees", "truss bow", "foam enclosure", "foam enclosure package", "wraparound corner", "door seal", "door seals"]);
   const materialSectionFeatures = useMemo(
     () => {
       const list = filteredOtherFeatures.filter((f) =>
@@ -1781,6 +1808,28 @@ export default function ConfiguratorView({ data: initialData }) {
       (isFrameGaugeFeature(f) || ["RATE", "FIXED", "PER_WALL"].includes(f.pricing_type))),
     [filteredOtherFeatures]
   );
+  // Easy Roller opener price — the "Easy Door Opener" option of Other Fees
+  // (region-filtered `options`, same source as the Other Fees checkboxes).
+  // Charged once per roll-up door with the opener picked.
+  const easyOpenerOption = useMemo(() => {
+    const ids = new Set(otherFeesFeatures.map((f) => f.feature_id));
+    return options.find((o) => ids.has(o.feature_id) && o.is_active !== false && EASY_OPENER_FEE_NAME.test(String(o.name ?? ""))) ?? null;
+  }, [otherFeesFeatures, options]);
+  const easyOpenerPrice = Number(easyOpenerOption?.price) || 0;
+  // Roll-up seal price — "Door Seal" feature options, by the door's width
+  // (and height for Brush Seal) and region. null = no row for this size.
+  const doorSealFeature = useMemo(
+    () => (features ?? []).find((f) => /^door\s+seals?$/i.test(String(f.name ?? "").trim())) ?? null,
+    [features]
+  );
+  const rollupSealPriceFor = useCallback((item, sealName = rollupSealOf(item)) => {
+    if (!sealName || sealName === ROLLUP_SEALS[0] || !doorSealFeature) return sealName === ROLLUP_SEALS[0] ? 0 : null;
+    const p = parseOpening(item);
+    if (!p) return null;
+    return lookupRollupSealPrice({ options, featureId: doorSealFeature.feature_id, sealName, widthFt: p.wFt, heightFt: p.hFt, regionId: selectedRegion?.region_id });
+  }, [doorSealFeature, options, selectedRegion]);
+  // Charged amount for a placed roll-up's picked seal (0 when none / no row).
+  const rollupSealPriceOf = useCallback((item) => Number(rollupSealPriceFor(item)) || 0, [rollupSealPriceFor]);
   // "Connection Fee" — moved from Materials to the Others tab; same selector
   // and pricing as in Materials (radio options).
   const connectionFeeFeatures = useMemo(
@@ -2043,22 +2092,24 @@ export default function ConfiguratorView({ data: initialData }) {
   }, [addOnItems]);
 
   const doorWindowTotal = useMemo(() => {
-    let total = Object.values(doorWindowSelections).flat().reduce((sum, item) => sum + (Number(item.price) || 0), 0);
+    // Each item's price, plus the Easy Roller opener on roll-ups that have it.
+    const itemPrice = (item) => (Number(item?.price) || 0) + (hasRollupOpener(item) ? easyOpenerPrice : 0) + rollupSealPriceOf(item);
+    let total = Object.values(doorWindowSelections).flat().reduce((sum, item) => sum + itemPrice(item), 0);
     if (storageConfig) {
       for (const items of Object.values(storageOpenings)) {
-        for (const item of items) total += (Number(item.price) || 0);
+        for (const item of items) total += itemPrice(item);
       }
     }
     // Lean-to openings
     for (const lt of leantos) {
       if (lt.openings) {
         for (const items of Object.values(lt.openings)) {
-          for (const item of items) total += (Number(item.price) || 0);
+          for (const item of items) total += itemPrice(item);
         }
       }
     }
     return total;
-  }, [doorWindowSelections, leantos, storageOpenings, storageConfig]);
+  }, [doorWindowSelections, leantos, storageOpenings, storageConfig, easyOpenerPrice, rollupSealPriceOf]);
 
   // Any roll-up door on the main walls, Center Storage or a lean-to.
   const hasRollupDoor = useMemo(() => {
@@ -2088,6 +2139,48 @@ export default function ConfiguratorView({ data: initialData }) {
     return total;
   }, [colorSelections, colorOptions, hasRollupDoor, rollupColorGroup]);
 
+  // ─── LEAN-TO CORNER WRAPS ─────────────────────────────────
+  // "Standard Roofline" wrap: the lean-to carries on around the corner over
+  // the neighboring lean-to's width. It is priced as one longer lean-to
+  // (12x25 + 12 → 12x37) plus a Wraparound Corner fee per corner. Only corners
+  // where that neighboring lean-to exists count.
+  const leantoWrap = useMemo(() => {
+    const bySide = Object.fromEntries(leantos.map((lt) => [lt.side_key, lt]));
+    const out = {};
+    for (const lt of leantos) {
+      const ui = leantoUiOptions[lt.side_key] ?? LT_UI_DEFAULTS;
+      const isSide = lt.side_key === "left" || lt.side_key === "right";
+      const pairs = isSide ? [["wrapFront", "front"], ["wrapBack", "back"]] : [["wrapLeft", "left"], ["wrapRight", "right"]];
+      const others = pairs.filter(([key, other]) => ui[key] === "Standard Roofline" && bySide[other]).map(([, other]) => other);
+      out[lt.side_key] = {
+        corners: others.length,
+        extraFt: others.reduce((sum, other) => sum + Number(bySide[other].width_ft || 0), 0),
+      };
+    }
+    return out;
+  }, [leantos, leantoUiOptions]);
+  // Length a lean-to is priced at: its own plus any wrapped corners.
+  const wrapLengthFt = (lt) => (lt.length_ft ?? lt.width_ft) + (leantoWrap[lt.side_key]?.extraFt ?? 0);
+
+  // Wraparound Corner fee (per wrapped corner) from the DB, by region.
+  const anyWrap = Object.values(leantoWrap).some((x) => x.corners > 0);
+  const [wrapCornerFee, setWrapCornerFee] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedRegion || !anyWrap) {
+      setWrapCornerFee(0);
+      return;
+    }
+    lookupWrapCornerFee({ regionId: selectedRegion.region_id })
+      .then((result) => { if (!cancelled) setWrapCornerFee(Number(result?.price ?? 0)); })
+      .catch(() => { if (!cancelled) setWrapCornerFee(0); });
+    return () => { cancelled = true; };
+  }, [anyWrap, selectedRegion, data]);
+  // side_key → corner fee total for that lean-to.
+  const leantoWrapFees = useMemo(() => Object.fromEntries(
+    Object.entries(leantoWrap).filter(([, x]) => x.corners > 0).map(([side, x]) => [side, x.corners * wrapCornerFee])
+  ), [leantoWrap, wrapCornerFee]);
+
   // ─── LEAN-TO CONNECTION FEES ("Connection Fee" feature) ──
   // Per-lean-to connection fee looked up from metal_s_feature_option ("Connection
   // Fee" feature — the length-bucketed options) by the lean-to's Length and the
@@ -2104,7 +2197,7 @@ export default function ConfiguratorView({ data: initialData }) {
       const entries = await Promise.all(leantos.map(async (lt) => {
         try {
           const result = await lookupConnectionFee({
-            length: lt.length_ft ?? lt.width_ft,
+            length: wrapLengthFt(lt),
             regionId: selectedRegion.region_id,
           });
           return [lt.side_key, Number(result?.price ?? 0)];
@@ -2115,7 +2208,8 @@ export default function ConfiguratorView({ data: initialData }) {
       if (!cancelled) setLeantoConnectionFees(Object.fromEntries(entries));
     })();
     return () => { cancelled = true; };
-  }, [leantos, selectedRegion, data]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leantos, leantoWrap, selectedRegion, data]);
 
   // ─── LEAN-TO ROOF STYLE PRICES (Roof Style matrix) ────────
   // Per-lean-to "A-Frame Vertical/Horizontal" upcharge looked up from
@@ -2136,7 +2230,7 @@ export default function ConfiguratorView({ data: initialData }) {
           const result = await lookupRoofStyleBasePrice({
             roofStyle: ui.roofStyle ?? LT_UI_DEFAULTS.roofStyle,
             width: lt.width_ft,
-            length: lt.length_ft ?? lt.width_ft,
+            length: wrapLengthFt(lt),
             regionId: selectedRegion.region_id,
           });
           return [lt.side_key, Number(result?.base_price ?? 0)];
@@ -2147,7 +2241,8 @@ export default function ConfiguratorView({ data: initialData }) {
       if (!cancelled) setLeantoRoofPrices(Object.fromEntries(entries));
     })();
     return () => { cancelled = true; };
-  }, [leantos, leantoUiOptions, selectedRegion, data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leantos, leantoUiOptions, leantoWrap, selectedRegion, data]);
 
   // ─── LEAN-TO BASE PRICES (Attached Lean To matrix) ────────
   // Per-lean-to base structure price looked up from
@@ -2166,9 +2261,13 @@ export default function ConfiguratorView({ data: initialData }) {
         try {
           const result = await lookupLeantoBasePrice({
             width: lt.width_ft,
-            length: lt.length_ft ?? lt.width_ft,
+            length: wrapLengthFt(lt),
             height: lt.height_ft,
             regionId: selectedRegion.region_id,
+            // Row for the lean-to's own roof style; a length between listed
+            // sizes is priced at the next size up (12x18 → 12x20).
+            roofStyle: (leantoUiOptions[lt.side_key] ?? LT_UI_DEFAULTS).roofStyle,
+            roundUpLength: true,
           });
           return [lt.side_key, Number(result?.base_price ?? 0)];
         } catch {
@@ -2178,7 +2277,8 @@ export default function ConfiguratorView({ data: initialData }) {
       if (!cancelled) setLeantoBasePrices(Object.fromEntries(entries));
     })();
     return () => { cancelled = true; };
-  }, [leantos, selectedRegion, data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leantos, leantoUiOptions, leantoWrap, selectedRegion, data]);
 
   // Lean-to "Customize by Wall" panels, priced by the lean-to's size and region.
   const leantoCustomWalls = useMemo(() => Object.fromEntries(leantos.map((lt) => [
@@ -2193,9 +2293,10 @@ export default function ConfiguratorView({ data: initialData }) {
       total += Number(leantoBasePrices[lt.side_key] ?? 0);
       const ui = leantoUiOptions[lt.side_key] ?? LT_UI_DEFAULTS;
       if (ui.sideConnection && ui.sideConnection !== "none") total += Number(leantoConnectionFees[lt.side_key] ?? 0);
+      total += Number(leantoWrapFees[lt.side_key] ?? 0);
       }
     return total + leantoCustomWallTotal;
-  }, [leantos, leantoBasePrices, leantoUiOptions, leantoConnectionFees, leantoCustomWallTotal]);
+  }, [leantos, leantoBasePrices, leantoUiOptions, leantoConnectionFees, leantoWrapFees, leantoCustomWallTotal]);
 
   // ─── LEAN-TO PITCH UPCHARGES (metal_s_feature_option multipliers) ──
   // Per-lean-to Roof Pitch upcharge = (W × H × L) × multiplier factor — the
@@ -2598,6 +2699,8 @@ export default function ConfiguratorView({ data: initialData }) {
   }, [showInsulationAreas, insulationSections, insulationAreas, insulationName]);
 
   const estimate = useMemo(() => buildEstimate({
+    rollupOpenerPrice: easyOpenerPrice,
+    rollupSealPriceOf,
     selectedStyle,
     width,
     length,
@@ -2637,6 +2740,8 @@ export default function ConfiguratorView({ data: initialData }) {
     leantoRoofPrices,
     leantoPitchPrices,
     leantoConnectionFees,
+    leantoWrap,
+    leantoWrapFees,
     selectedStyleId,
     selectedRegion,
     zipCode,
@@ -2670,7 +2775,7 @@ export default function ConfiguratorView({ data: initialData }) {
     panelUpgradeScope: showPanelUpgradeScope ? panelUpgradeScope : null,
     // Insulation areas (no price) — listed under the Insulation Material row.
     insulationAreaRows,
-  }), [selectedStyle, width, length, height, legHeightPrice, basePrice, roofStyleBasePrice, wallSelections, panelFeature, panelLocations, panelOptions, customWallRows, leantoCustomWalls, panelTypes, wallMode, wallPanelPrices, storageWallPrices, jTrimSelection, colorGroups, colorOptions, colorSelections, addOnItems, features, doorWindowSelections, storageOpenings, storageConfig, doorWindowItems, leantos, leantoBasePrices, leantoStyles, leantoUiOptions, leantoRoofPrices, leantoPitchPrices, leantoConnectionFees, selectedStyleId, selectedRegion, zipCode, zipCity, zipStateCode, subtotal, grandTotal, regionAdjustment, effectiveTaxRate, computedDepositAmount, computedDealerDiscount, customAdjustmentCalc, roofing, roofOverhang, roofOverhangUpcharge, roofPitch, roofPitchUpcharge, effectiveGutterPricing, rainGuttersSelection, guttersSelection, uiDownspoutCount, walls3d, snowLoadUpcharge, snowLoadRate, snowLoad, showPanelUpgradeScope, panelUpgradeScope, insulationAreaRows, isFreeStandingLeanto, effFrontHeight, loafingLowEave, rollupDoorColor]);
+  }), [selectedStyle, width, length, height, legHeightPrice, basePrice, roofStyleBasePrice, wallSelections, panelFeature, panelLocations, panelOptions, customWallRows, leantoCustomWalls, panelTypes, wallMode, wallPanelPrices, storageWallPrices, jTrimSelection, colorGroups, colorOptions, colorSelections, addOnItems, features, doorWindowSelections, storageOpenings, storageConfig, doorWindowItems, leantos, leantoBasePrices, leantoStyles, leantoUiOptions, leantoRoofPrices, leantoPitchPrices, leantoConnectionFees, leantoWrap, leantoWrapFees, selectedStyleId, selectedRegion, zipCode, zipCity, zipStateCode, subtotal, grandTotal, regionAdjustment, effectiveTaxRate, computedDepositAmount, computedDealerDiscount, customAdjustmentCalc, roofing, roofOverhang, roofOverhangUpcharge, roofPitch, roofPitchUpcharge, effectiveGutterPricing, rainGuttersSelection, guttersSelection, uiDownspoutCount, walls3d, snowLoadUpcharge, snowLoadRate, snowLoad, showPanelUpgradeScope, panelUpgradeScope, insulationAreaRows, isFreeStandingLeanto, effFrontHeight, loafingLowEave, rollupDoorColor, easyOpenerPrice, rollupSealPriceOf]);
 
   // ─── WALL PANEL INIT ─────────────────────────────────────
   const [wallSelectionsInited, setWallSelectionsInited] = useState(false);
@@ -3097,7 +3202,7 @@ export default function ConfiguratorView({ data: initialData }) {
         const list = [...(prev[activeWall] || [])];
         list[replaceIdx] = {
           item_id: newItem.item_id, name: newItem.name, price: newItem.price, item_type: newItem.item_type,
-          posFt: list[replaceIdx]?.posFt, sillFt: list[replaceIdx]?.sillFt,
+          posFt: list[replaceIdx]?.posFt, sillFt: list[replaceIdx]?.sillFt, swing: list[replaceIdx]?.swing, corners: list[replaceIdx]?.corners, seal: list[replaceIdx]?.seal, opener: list[replaceIdx]?.opener,
         };
         return { ...prev, [activeWall]: spreadIfOverlapping(list, wallW) };
       });
@@ -3107,7 +3212,7 @@ export default function ConfiguratorView({ data: initialData }) {
     if (activeSection === "center") {
       setDoorWindowSelections((prev) => {
         const list = [...(prev[activeWall] || [])];
-        list[replaceIdx] = { item_id: newItem.item_id, name: newItem.name, price: newItem.price, item_type: newItem.item_type, posFt: list[replaceIdx]?.posFt, sillFt: list[replaceIdx]?.sillFt };
+        list[replaceIdx] = { item_id: newItem.item_id, name: newItem.name, price: newItem.price, item_type: newItem.item_type, posFt: list[replaceIdx]?.posFt, sillFt: list[replaceIdx]?.sillFt, swing: list[replaceIdx]?.swing, corners: list[replaceIdx]?.corners, seal: list[replaceIdx]?.seal, opener: list[replaceIdx]?.opener };
         return { ...prev, [activeWall]: spreadIfOverlapping(list, wallW) };
       });
     } else {
@@ -3117,8 +3222,26 @@ export default function ConfiguratorView({ data: initialData }) {
         if (i !== ltIdx) return entry;
         const openings = entry.openings || { outer: [], left_end: [], right_end: [] };
         const list = [...(openings[activeWall] || [])];
-        list[replaceIdx] = { item_id: newItem.item_id, name: newItem.name, price: newItem.price, item_type: newItem.item_type };
+        list[replaceIdx] = { item_id: newItem.item_id, name: newItem.name, price: newItem.price, item_type: newItem.item_type, swing: list[replaceIdx]?.swing, corners: list[replaceIdx]?.corners, seal: list[replaceIdx]?.seal, opener: list[replaceIdx]?.opener };
         return { ...entry, openings: { ...openings, [activeWall]: list } };
+      }));
+    }
+  };
+
+  // Item options on the current wall (stored on the entry): Door Swing
+  // (`swing`) and Roll-up Corners (`corners`).
+  const setItemSwing = (idx, swing) => setItemOptions(idx, { swing });
+  const setItemOptions = (idx, changes) => {
+    const patch = (list) => (list ?? []).map((entry, i) => (i === idx ? { ...entry, ...changes } : entry));
+    if (activeSection === "storage") {
+      setStorageOpenings((prev) => ({ ...prev, [activeWall]: patch(prev[activeWall]) }));
+    } else if (activeSection === "center") {
+      setDoorWindowSelections((prev) => ({ ...prev, [activeWall]: patch(prev[activeWall]) }));
+    } else {
+      setLeantos((prev) => prev.map((entry) => {
+        if (entry.side_key !== activeSection) return entry;
+        const openings = entry.openings || { outer: [], left_end: [], right_end: [] };
+        return { ...entry, openings: { ...openings, [activeWall]: patch(openings[activeWall]) } };
       }));
     }
   };
@@ -3278,7 +3401,8 @@ export default function ConfiguratorView({ data: initialData }) {
       const maxW = isSide ? width : length;
       const maxH = height;
       const maxLen = isSide ? length : width;
-      const clampedWidth = lt.width_ft >= maxW ? Math.max(1, maxW - 1) : lt.width_ft;
+      const tooWide = lt.width_ft > maxW || (lt.width_ft === maxW && !straightRoof);
+      const clampedWidth = tooWide ? Math.max(1, maxW - 1) : lt.width_ft;
       const clampedHeight = lt.height_ft >= maxH ? Math.max(1, maxH - 1) : lt.height_ft;
       const clampedLen = lt.length_ft > maxLen ? maxLen : lt.length_ft;
       if (clampedWidth !== lt.width_ft || clampedHeight !== lt.height_ft || clampedLen !== lt.length_ft) {
@@ -3286,7 +3410,39 @@ export default function ConfiguratorView({ data: initialData }) {
       }
       return lt;
     });
-  }, [leantos, width, length, height]);
+  }, [leantos, width, length, height, straightRoof]);
+
+  // Outer eave height (ft) when one straight roof covers the center and both
+  // side lean-tos; null = draw the lean-tos with their own roofs. Needs two
+  // full-length lean-tos of equal width, with the center's pitch and roofing.
+  // A leg listed in whole feet may sit under 1' below the roof line.
+  const straightEaveFt = useMemo(() => {
+    if (!straightRoof || !roofPitchRatio) return null;
+    const left = clampedLeantos.find((lt) => lt.side_key === "left");
+    const right = clampedLeantos.find((lt) => lt.side_key === "right");
+    if (!left || !right || left.width_ft !== right.width_ft) return null;
+    const eave = height - roofPitchRatio * left.width_ft;
+    const inLine = [left, right].every((lt) => {
+      const ui = leantoUiOptions[lt.side_key] ?? {};
+      const gap = eave - lt.height_ft;
+      return (lt.length_ft ?? length) >= length && gap > -0.01 && gap < 1
+        && normalizePitchName(ui.roofPitch) === normalizePitchName(roofPitch)
+        && (ui.roofStyle === "Horizontal") === (roofing === "Horizontal");
+    });
+    return inLine ? eave : null;
+  }, [straightRoof, roofPitchRatio, clampedLeantos, height, length, leantoUiOptions, roofPitch, roofing]);
+
+  // Size shown in the title. Straight roof: overall width and both leg
+  // heights, e.g. 36×20×10/7. Otherwise width×length×height (+ low side).
+  // Wraparound Lean-Tos (titleWithLeans) shows it the same way: 30×25×12/8.
+  const titleSize = (() => {
+    const sides = clampedLeantos.filter((lt) => lt.side_key === "left" || lt.side_key === "right");
+    if (straightEaveFt != null || (getStyleDefaultSetup(selectedStyle)?.titleWithLeans && sides.length)) {
+      const totalW = width + sides.reduce((sum, lt) => sum + (lt.width_ft || 0), 0);
+      return `${totalW}×${length}×${height}/${sides[0]?.height_ft ?? ""}`;
+    }
+    return `${width}×${length}×${height}${isFreeStandingLeanto ? `×${effFrontHeight}` : loafingLowEave != null ? `×${loafingLowEave}` : ""}`;
+  })();
 
   // ─── LEAN-TO HEIGHT FOLLOWS CENTER LEG HEIGHT ─────────────
   // When the center section's leg height is adjusted, every lean-to's leg
@@ -3374,10 +3530,13 @@ export default function ConfiguratorView({ data: initialData }) {
   // hint, the leg height defaults to the center section's leg height minus
   // 4 ft (snapped to the closest listed option at or below it).
   const makeDefaultLeanto = (sideKey, sizeHint = null) => {
-    const defaultStyle = availableLeantoStyles[0];
+    // A hint may name the lean-to style by render_key (e.g. "open"), so the
+    // style can be renamed in Master Data without breaking the default.
+    const defaultStyle = (sizeHint?.styleKey && availableLeantoStyles.find((s) => s.render_key === sizeHint.styleKey))
+      ?? availableLeantoStyles[0];
     if (!defaultStyle) return null;
     const isSideNew = sideKey === "left" || sideKey === "right";
-    const ltWidths = getLeantoWidths().filter((v) => v < (isSideNew ? width : length));
+    const ltWidths = getLeantoWidths().filter((v) => leantoWidthFits(v, isSideNew ? width : length));
     const ltHeights = getLeantoHeights().filter((v) => v < height);
     const maxLen = isSideNew ? length : width;
     const ltLengths = getLeantoLengths().filter((v) => v <= maxLen);
@@ -3419,9 +3578,11 @@ export default function ConfiguratorView({ data: initialData }) {
   // drop only the auto-added ones (autoStepDown) when switching away.
   useEffect(() => {
     const stepSpec = getStyleProfile(resolveStyleKey(selectedStyle)).rendering.stepDown;
-    if (stepSpec?.defaultLeantos) {
+    // Straight Roof Barn lists its lean-tos in its default design.
+    const defaultLeantos = getStyleDefaultSetup(selectedStyle)?.leantos ?? stepSpec?.defaultLeantos;
+    if (defaultLeantos) {
       const used = new Set(leantos.map((x) => x.side_key));
-      const adds = stepSpec.defaultLeantos
+      const adds = defaultLeantos
         .filter((d) => !used.has(d.side_key))
         .map((d) => {
           const lt = makeDefaultLeanto(d.side_key, d);
@@ -3438,7 +3599,8 @@ export default function ConfiguratorView({ data: initialData }) {
         setLeantos((prev) => [...prev, ...adds]);
         setLeantoUiOptions((prev) => {
           const next = { ...prev };
-          for (const lt of adds) next[lt.side_key] = { ...LT_UI_DEFAULTS };
+          // A design may set starting card choices (Wraparound: wrap the back corner).
+          for (const lt of adds) next[lt.side_key] = { ...LT_UI_DEFAULTS, ...(defaultLeantos.find((d) => d.side_key === lt.side_key)?.ui ?? {}) };
           return next;
         });
       }
@@ -3447,6 +3609,32 @@ export default function ConfiguratorView({ data: initialData }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedStyleId]);
+
+  // ─── STRAIGHT ROOF BARN — lean-tos follow the center roof ──
+  // Same pitch and roofing as the center, and the highest listed leg height
+  // that fits under the roof line. Runs again when the center's height, pitch
+  // or roofing changes, or when a lean-to is added or changes width.
+  const sideLeantoKey = leantos.map((lt) => `${lt.side_key}:${lt.width_ft}`).join("|");
+  useEffect(() => {
+    const rise = Number(normalizePitchName(roofPitch));
+    if (!straightRoof || !roofPitch || !Number.isFinite(rise)) return;
+    const isSide = (lt) => lt.side_key === "left" || lt.side_key === "right";
+    setLeantos((prev) => prev.map((lt) => {
+      if (!isSide(lt)) return lt;
+      const eave = height - (rise / 12) * lt.width_ft;
+      const fits = getLeantoHeights().filter((v) => v <= eave + 1e-6);
+      const leg = fits.length ? Math.max(...fits) : Math.max(1, Math.floor(eave));
+      return leg === lt.height_ft ? lt : { ...lt, height_ft: leg };
+    }));
+    setLeantoUiOptions((prev) => {
+      const next = { ...prev };
+      for (const lt of leantos.filter(isSide)) {
+        next[lt.side_key] = { ...(prev[lt.side_key] ?? LT_UI_DEFAULTS), roofPitch, roofStyle: roofing === "Horizontal" ? "Horizontal" : "Vertical" };
+      }
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [straightRoof, height, roofPitch, roofing, sideLeantoKey]);
 
   const removeLeanTo = (sideKey) => {
     setLeantos((prev) => prev.filter((lt) => lt.side_key !== sideKey));
@@ -3491,7 +3679,7 @@ export default function ConfiguratorView({ data: initialData }) {
           twoToneColor={(() => { const grp = colorGroups.find(g => g.render_target === "two_tone"); if (!grp) return null; const opt = colorOptions.find(o => o.color_option_id === colorSelections[grp.color_group_id]); if (!opt || opt.name === "None") return null; return opt.hex_code; })()}
           rollupDoorColor={rollupDoorColor?.hex_code ?? null}
           trimColor={(() => { const grp = colorGroups.find(g => g.render_target === "trim" || g.name?.toLowerCase() === "trim"); if (!grp) return "#C89B68"; const opt = colorOptions.find(o => o.color_option_id === colorSelections[grp.color_group_id]); return opt?.hex_code ?? "#C89B68"; })()}
-          storage={storageConfig} leantos={previewLeantos} openings={doorWindowSelections}
+          storage={storageConfig} leantos={previewLeantos} straightEaveFt={straightEaveFt} openings={doorWindowSelections}
           onMoveOpening={moveItemOnWall} onSelectOpening={handleSelectOpening} onDeleteOpening={handleDeleteOpening}
           selectedOpening={!zipLocked && ["center", "storage"].includes(selectedOpening?.section) ? selectedOpening : null}
           onWallSelect={rightPanelMode === "openings" ? handlePreviewWallSelect : null}
@@ -3501,7 +3689,7 @@ export default function ConfiguratorView({ data: initialData }) {
           installationSurface={addOnItems[surfaceFeature?.feature_id]?.description ?? DEFAULT_INSTALLATION_SURFACE}
           roofExtension={roofExtensionFt}
           onCaptureReady={handleCaptureReady}
-          pdfTitle={`${selectedStyle?.name ?? "Building"} (${width}×${length}×${height}${isFreeStandingLeanto ? `×${effFrontHeight}` : loafingLowEave != null ? `×${loafingLowEave}` : ""})`}
+          pdfTitle={`${selectedStyle?.name ?? "Building"} (${titleSize})`}
           showGrid={false}
         />
 
@@ -3511,7 +3699,7 @@ export default function ConfiguratorView({ data: initialData }) {
       <div style={{ flex: `0 0 ${RIGHT_PANEL_WIDTH}`, display: "flex", flexDirection: "column", position: "relative", minWidth: 0, pointerEvents: zipLocked ? "none" : undefined, userSelect: zipLocked ? "none" : undefined }} className="psb-config-panel">
         {/* Fixed header */}
         <div className="p-3 border-bottom" style={{ flexShrink: 0 }}>
-          <div className="psb-config-title">{selectedStyle?.name} ({width}×{length}×{height}{isFreeStandingLeanto ? `×${effFrontHeight}` : loafingLowEave != null ? `×${loafingLowEave}` : ""})</div>
+          <div className="psb-config-title">{selectedStyle?.name} ({titleSize})</div>
           
           {/* Fixed location panel (above buttons) */}
           {/* Re-enabled while the configurator is locked so this panel is the
@@ -3897,7 +4085,7 @@ export default function ConfiguratorView({ data: initialData }) {
                       <label className="form-label small mb-0">Width</label>
                       <select className="form-select form-select-sm" value={lt.width_ft}
                         onChange={(e) => setLeantos((prev) => prev.map((item, i) => i === ltIdx ? { ...item, width_ft: Number(e.target.value) } : item))}>
-                        {ltWidths.filter((v) => v < (isSide ? width : length)).map((w) => <option key={w} value={w}>{w}&apos;</option>)}
+                        {ltWidths.filter((v) => leantoWidthFits(v, isSide ? width : length)).map((w) => <option key={w} value={w}>{w}&apos;</option>)}
                       </select>
                     </div>
                     <div className="col-4">
@@ -4256,7 +4444,7 @@ export default function ConfiguratorView({ data: initialData }) {
                       <label className="form-label small mb-0">Width</label>
                       <select className="form-select form-select-sm" value={lt.width_ft}
                         onChange={(e) => setLeantos((prev) => prev.map((item, i) => i === ltIdx ? { ...item, width_ft: Number(e.target.value) } : item))}>
-                        {ltWidths.filter((v) => v < (isSide ? width : length)).map((w) => <option key={w} value={w}>{w}&apos;</option>)}
+                        {ltWidths.filter((v) => leantoWidthFits(v, isSide ? width : length)).map((w) => <option key={w} value={w}>{w}&apos;</option>)}
                       </select>
                     </div>
                     <div className="col-4">
@@ -4460,8 +4648,12 @@ export default function ConfiguratorView({ data: initialData }) {
             {currentWallItems.length > 0 && <SectionDivider />}
             {currentWallItems.length > 0 && (
               <div className="mb-3">
-                <div className="fw-semibold small mb-1">Items on wall ({currentWallItems.length})</div>
-                {currentWallItems.map((item, idx) => {
+                <div className="fw-semibold small mb-1 d-flex align-items-center gap-1" role="button"
+                  onClick={() => setItemsOnWallOpen((open) => !open)}>
+                  <AppIcon icon={itemsOnWallOpen ? "chevron-up" : "chevron-down"} style={{ fontSize: 11 }} />
+                  Items on wall ({currentWallItems.length})
+                </div>
+                {itemsOnWallOpen && currentWallItems.map((item, idx) => {
                   const wallW = getWallWidthFt(activeWall, activeSection, width, length, leantos, storageConfig);
                   const wallH = getWallHeightFt(activeSection, height, leantos, activeWall);
                   const dims = parseItemDimensions(item.name);
@@ -4472,6 +4664,25 @@ export default function ConfiguratorView({ data: initialData }) {
                   const isListed = doorWindowItems.some(i => String(i.item_id) === String(item.item_id));
                   // Placed from the Pricing page options, but not offered in this region.
                   const notOffered = !isListed && String(item.item_id ?? "").startsWith("feature-option:");
+                  // Collapsible options panel: Door Swing (walk doors) and
+                  // Corners (roll-up doors). Open by default.
+                  const swingOptions = doorSwingOptions(item);
+                  const cornerOptions = resolveOpeningType(item) === "rollup_door" ? ROLLUP_CORNERS : [];
+                  const hasOptions = swingOptions.length > 0 || cornerOptions.length > 0;
+                  const itemKey = `${activeSection}:${activeWall}:${idx}`;
+                  const isExpanded = hasOptions && !collapsedItemKeys.has(itemKey);
+                  // Roll-up on a center side wall that spans a leg (legs every
+                  // LEG_SPACING_FT along the length, corners excluded).
+                  const hitsLeg = cornerOptions.length > 0 && activeSection === "center" && (activeWall === "left" || activeWall === "right") && (() => {
+                    const box = openingBoxes(currentWallItems, length)[idx];
+                    if (!box) return false;
+                    const bays = Math.max(1, Math.round(length / LEG_SPACING_FT));
+                    for (let b = 1; b < bays; b++) {
+                      const legFt = -length / 2 + (length * b) / bays;
+                      if (legFt > box.pos - box.width / 2 + 0.01 && legFt < box.pos + box.width / 2 - 0.01) return true;
+                    }
+                    return false;
+                  })();
                   // An item that is no longer listed stays as the first choice.
                   const variants = isEditing
                     ? [...(isListed ? [] : [item]), ...doorWindowItems.filter(i => resolveOpeningType(i) === resolveOpeningType(item))]
@@ -4483,8 +4694,16 @@ export default function ConfiguratorView({ data: initialData }) {
                       style={{ background: selectedOpening?.section === activeSection && selectedOpening?.wall === activeWall && selectedOpening?.idx === idx ? "#e9f0fb" : hasViolation ? "#fff5f5" : undefined, cursor: "pointer" }}
                       onClick={() => setSelectedOpening({ section: activeSection, wall: activeWall, idx })}
                       title={hasViolation ? `⚠ ${tooWide ? "Too wide" : "Too tall"} for this wall — remove or resize the building` : ""}>
-                      <span className="small">{hasViolation && <AppIcon icon="ban" className="text-danger me-1" style={{ fontSize: 10 }} />}{item.name}</span>
+                      <span className="small">
+                        {hasViolation && <AppIcon icon="ban" className="text-danger me-1" style={{ fontSize: 10 }} />}{item.name}
+                        {swingOptions.length > 0 && <span className="text-muted ms-1">· {doorSwingOf(item)}</span>}
+                        {cornerOptions.length > 0 && <span className="text-muted ms-1">· {rollupCornersOf(item)}</span>}
+                      </span>
                       <div className="d-flex align-items-center gap-3">
+                        {hasOptions && (
+                          <AppIcon icon={isExpanded ? "chevron-up" : "chevron-down"} className={isExpanded ? "text-primary" : "text-muted"} style={{ fontSize: 14, cursor: "pointer", padding: 2 }} title="Door options"
+                            onClick={(e) => { e.stopPropagation(); toggleItemOptions(itemKey); }} />
+                        )}
                         <AppIcon icon="pen" className={isEditing ? "text-primary" : "text-muted"} style={{ fontSize: 14, cursor: "pointer", padding: 2 }} onClick={() => {
                           if (isCustomFrameout(item)) setCustomFrameout({ idx, width: dims.widthFt, height: dims.heightFt });
                           else setEditingItemIdx(isEditing ? null : idx);
@@ -4495,6 +4714,64 @@ export default function ConfiguratorView({ data: initialData }) {
                     </div>
                     {notOffered && (
                       <div className="text-danger small ps-2">Not offered in this delivery region. Change or remove it.</div>
+                    )}
+                    {isExpanded && (
+                      <div className="ps-3 py-2 border-start border-3 border-primary" style={{ background: "#f8f9fa", borderRadius: "0 0 4px 4px" }}>
+                        {swingOptions.length > 0 && (<>
+                        <div className="small fw-semibold mb-1">Door Swing</div>
+                        <div className="d-flex flex-wrap gap-3">
+                          {swingOptions.map((opt) => (
+                            <label key={opt} className="form-check small mb-0">
+                              <input type="radio" className="form-check-input" name={`swing-${itemKey}`}
+                                checked={doorSwingOf(item) === opt} onChange={() => setItemSwing(idx, opt)} />
+                              <span className="form-check-label">{opt}</span>
+                            </label>
+                          ))}
+                        </div>
+                        </>)}
+                        {cornerOptions.length > 0 && (<>
+                        <div className="small mb-1">
+                          <span className="fw-semibold">Corners:</span> <span className="text-muted">{rollupCornersOf(item)}</span>
+                        </div>
+                        {cornerOptions.map((opt) => (
+                          <label key={opt} className="form-check small mb-1 d-block">
+                            <input type="radio" className="form-check-input" name={`corners-${itemKey}`}
+                              checked={rollupCornersOf(item) === opt} onChange={() => setItemOptions(idx, { corners: opt })} />
+                            <span className="form-check-label">{opt}</span>
+                          </label>
+                        ))}
+                        {hitsLeg && (
+                          <div className="text-danger small mt-2">Item intersects with building leg, a header for support may be required at an additional cost</div>
+                        )}
+                        <hr className="my-2" />
+                        <div className="small fw-semibold mb-1">Seal Options</div>
+                        {ROLLUP_SEALS.map((opt) => (
+                          <label key={opt} className="form-check small mb-1 d-block">
+                            <input type="radio" className="form-check-input" name={`seal-${itemKey}`}
+                              checked={rollupSealOf(item) === opt} onChange={() => setItemOptions(idx, { seal: opt })} />
+                            <span className="form-check-label">{opt}{opt !== ROLLUP_SEALS[0] && (() => {
+                              const sp = rollupSealPriceFor(item, opt);
+                              return sp == null
+                                ? <span className="text-muted"> (no price for this size)</span>
+                                : sp > 0 ? <span className="text-muted"> (+{formatCurrency(sp)})</span> : null;
+                            })()}</span>
+                          </label>
+                        ))}
+                        <hr className="my-2" />
+                        <div className="small fw-semibold mb-1">Easy Roller RUD Openers</div>
+                        {ROLLUP_OPENERS.map((opt) => (
+                          <label key={opt} className="form-check small mb-1 d-block">
+                            <input type="radio" className="form-check-input" name={`opener-${itemKey}`}
+                              checked={rollupOpenerOf(item) === opt} onChange={() => setItemOptions(idx, { opener: opt })} />
+                            <span className="form-check-label">{opt}{opt !== ROLLUP_OPENERS[0] && easyOpenerPrice > 0 && <span className="text-muted"> (+{formatCurrency(easyOpenerPrice)})</span>}</span>
+                          </label>
+                        ))}
+                        <div className="text-muted mt-2" style={{ fontSize: 11 }}>
+                          Note that wall layout may be adjusted based on construction requirements.<br />
+                          Roll Up Doors w/ Chain Hoist Require Service doors to be added to building
+                        </div>
+                        </>)}
+                      </div>
                     )}
                     {isEditing && variants.length > 0 && (
                       <div className="ps-3 py-1" style={{ background: "#f8f9fa", borderRadius: "0 0 4px 4px" }}>
@@ -4996,7 +5273,8 @@ export default function ConfiguratorView({ data: initialData }) {
             {otherFeesFeatures.map((feat, idx) => (
               <div key={feat.feature_id}>
                 {idx > 0 && <SectionDivider />}
-                <MultiFixedSelector feature={{ ...feat, description: featureSubtext(feat) }} options={options}
+                {/* Easy Door Opener is picked per roll-up door (Doors & Windows), not here. */}
+                <MultiFixedSelector feature={{ ...feat, description: featureSubtext(feat) }} options={options.filter((o) => o !== easyOpenerOption)}
                   addOnItems={addOnItems} updateAddOn={updateAddOn} />
               </div>
             ))}

@@ -282,6 +282,36 @@ export function parseOpeningDimensions(name) {
  * (empty = any wall); width and height ranges = the frameout's size in feet.
  * A row for the delivery region wins over a row for all regions.
  */
+/**
+ * Roll-up door seal price from the "Door Seal" feature options (Materials):
+ * rows named like the seal ("Header Seal", "Brush Seal") with a Width and,
+ * for some, a Height. A dimension with one value means "doors up to that
+ * size" — the smallest row that fits the door wins (a 7' door takes the 8'
+ * Header Seal); a min–max range must contain the door size; no value = any.
+ * Region rule: a row mapped to the region wins, then unrestricted rows.
+ * Returns the price, or null when no row fits.
+ */
+export function lookupRollupSealPrice({ options = [], featureId, sealName, widthFt, heightFt, regionId }) {
+  const want = String(sealName ?? "").trim().toLowerCase();
+  const num = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
+  const fits = (v, min, max) => {
+    const lo = num(min), hi = num(max);
+    if (lo == null && hi == null) return true;
+    if (lo != null && hi != null) return v >= lo && v <= hi;
+    return v <= (lo ?? hi) + 1e-6;
+  };
+  const sizeOf = (min, max) => num(max) ?? num(min) ?? Infinity;
+  const matches = (options ?? [])
+    .filter((o) => o.feature_id === featureId && o.is_active !== false && String(o.name ?? "").trim().toLowerCase() === want)
+    .filter((o) => fits(widthFt, o.min_width, o.max_width) && fits(heightFt, o.min_height, o.max_height))
+    .sort((a, b) => sizeOf(a.min_width, a.max_width) - sizeOf(b.min_width, b.max_width)
+      || sizeOf(a.min_height, a.max_height) - sizeOf(b.min_height, b.max_height));
+  const regionsOf = (r) => (r.metal_m_region_feature_option ?? []).map((m) => String(m.region_id));
+  const row = matches.find((r) => regionsOf(r).includes(String(regionId)))
+    ?? matches.find((r) => regionsOf(r).length === 0);
+  return row ? Number(row.price) || 0 : null;
+}
+
 export function lookupCustomFrameoutPrice({ rows = [], regionId, buildingWidth, isEndWall, width, height }) {
   // A range with only one value set means exactly that value.
   const inRange = (v, min, max) =>

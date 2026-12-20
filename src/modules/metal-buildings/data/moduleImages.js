@@ -21,7 +21,10 @@ import iconSupplierSingleSlope from "../Images/icon-carportview-supplier-premium
 import iconSupplierStraightBarn from "../Images/icon-carportview-supplier-premium-steel-buildings-straight-barn-1774016470652.png";
 import iconSupplierTripleWide1 from "../Images/icon-carportview-supplier-premium-steel-buildings-triple-wide-1774016467055 (1).png";
 import iconSupplierTripleWide from "../Images/icon-carportview-supplier-premium-steel-buildings-triple-wide-1774016467055.png";
-import iconSupplierUtility from "../Images/icon-carportview-supplier-premium-steel-buildings-utility-1774016469413.png";
+import iconUtility from "../Images/icon-carportview-utility.png";
+import iconRVCover from "../Images/icon-carportview-rv.png";
+import iconWraparound from "../Images/icon-carportview-wrap-around.png";
+import iconStraightRoof from "../Images/icon-carportview-straight-rof.png";
 import iconSupplierWraparoundLeans from "../Images/icon-carportview-supplier-premium-steel-buildings-wraparound-leans-1774016471988.png";
 import iconTruss from "../Images/icon-carportview-truss.png";
 import mtBack from "../Images/mt-back.png";
@@ -47,7 +50,10 @@ const MODULE_IMAGES = {
   "icon-carportview-supplier-premium-steel-buildings-straight-barn-1774016470652.png": iconSupplierStraightBarn,
   "icon-carportview-supplier-premium-steel-buildings-triple-wide-1774016467055 (1).png": iconSupplierTripleWide1,
   "icon-carportview-supplier-premium-steel-buildings-triple-wide-1774016467055.png": iconSupplierTripleWide,
-  "icon-carportview-supplier-premium-steel-buildings-utility-1774016469413.png": iconSupplierUtility,
+  "icon-carportview-utility.png": iconUtility,
+  "icon-carportview-rv.png": iconRVCover,
+  "icon-carportview-wrap-around.png": iconWraparound,
+   "icon-carportview-straight-roof.png": iconStraightRoof,
   "icon-carportview-supplier-premium-steel-buildings-wraparound-leans-1774016471988.png": iconSupplierWraparoundLeans,
   "icon-carportview-truss.png": iconTruss,
   "mt-back.png": mtBack,

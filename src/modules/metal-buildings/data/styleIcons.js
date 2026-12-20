@@ -8,6 +8,11 @@ import iconLoafingShed from "../Images/icon-carportview-loafing-shed.png";
 import iconPsb from "../Images/icon-carportview-psb.png";
 import iconRegular from "../Images/icon-carportview-regular.png";
 import iconTruss from "../Images/icon-carportview-truss.png";
+import iconUtility from "../Images/icon-carportview-utility.png";
+import iconRVCover from "../Images/icon-carportview-rv.png";
+import iconWrapAround from "../Images/icon-carportview-wrap-around.png";
+import iconStraightRoof from "../Images/icon-carportview-straight-roof.png";
+import iconWraparoundLeans from "../Images/icon-carportview-supplier-premium-steel-buildings-wraparound-leans-1774016471988.png";
 
 // Style icons live in the module and are bundled by Next (served from
 // /_next/static), so they need no /public files and no auth-proxy exception.
@@ -22,6 +27,11 @@ const STYLE_ICONS = {
   "icon-carportview-psb.png": iconPsb,
   "icon-carportview-regular.png": iconRegular,
   "icon-carportview-truss.png": iconTruss,
+  "icon-carportview-utility.png": iconUtility,
+  "icon-carportview-rv.png": iconRVCover,
+   "icon-carportview-wrap-around.png": iconWrapAround,
+  "icon-carportview-straight-roof.png": iconStraightRoof,
+  "icon-carportview-wraparound-leans.png": iconWraparoundLeans,
 };
 
 const FALLBACK_ICON = "icon-carportview-psb.png";

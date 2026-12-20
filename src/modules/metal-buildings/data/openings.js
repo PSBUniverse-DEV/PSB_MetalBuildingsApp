@@ -34,6 +34,65 @@ export function resolveOpeningType(item) {
   return "door";
 }
 
+// ─── DOOR SWING ─────────────────────────────────────────
+// Walk doors (not roll-ups, windows, frameouts or vents) carry a Door Swing
+// choice on the placed entry (`swing`). Every door offers Left/Right Inswing;
+// a Metal or Steel Door (name contains "metal" or "steel") also offers
+// Left/Right Outswing.
+export const DOOR_SWINGS = ["Left Inswing", "Right Inswing"];
+export const METAL_DOOR_SWINGS = [...DOOR_SWINGS, "Left Outswing", "Right Outswing"];
+export const DEFAULT_DOOR_SWING = "Right Inswing";
+const SWING_DOOR_TYPES = new Set(["door", "walk_in_door", "walk-in_door"]);
+
+export function doorSwingOptions(item) {
+  if (!SWING_DOOR_TYPES.has(resolveOpeningType(item))) return [];
+  const name = String(item?.name ?? "");
+  // Mobile Home Doors have no swing choice.
+  if (/mobile\s*home/i.test(name)) return [];
+  return /metal|steel/i.test(name) ? METAL_DOOR_SWINGS : DOOR_SWINGS;
+}
+
+// The entry's swing when it is offered for that door; otherwise the default.
+// null for items that have no swing (roll-ups, windows, ...).
+export function doorSwingOf(item) {
+  const opts = doorSwingOptions(item);
+  if (!opts.length) return null;
+  return opts.includes(item?.swing) ? item.swing : DEFAULT_DOOR_SWING;
+}
+
+// ─── ROLL-UP DOOR CORNERS ───────────────────────────────
+// Roll-up doors carry a Corners choice on the placed entry (`corners`).
+export const ROLLUP_CORNERS = ["Square (Traditional)", "45° (Garage Door)"];
+export const DEFAULT_ROLLUP_CORNERS = ROLLUP_CORNERS[0];
+
+// The entry's corners for a roll-up door (default Square); null otherwise.
+export function rollupCornersOf(item) {
+  if (resolveOpeningType(item) !== "rollup_door") return null;
+  return ROLLUP_CORNERS.includes(item?.corners) ? item.corners : DEFAULT_ROLLUP_CORNERS;
+}
+
+// ─── ROLL-UP DOOR SEAL + OPENER ─────────────────────────
+// Stored on the placed entry as `seal` and `opener` (first = default).
+export const ROLLUP_SEALS = ["No Seal", "Header Seal", "Brush Seal"];
+export const ROLLUP_OPENERS = ["None", "1 Easy Roller RUD Opener"];
+
+// The entry's seal / opener for a roll-up door (default first); null otherwise.
+export function rollupSealOf(item) {
+  if (resolveOpeningType(item) !== "rollup_door") return null;
+  return ROLLUP_SEALS.includes(item?.seal) ? item.seal : ROLLUP_SEALS[0];
+}
+// "Other Fees" option that prices the Easy Roller opener (one per roll-up).
+export const EASY_OPENER_FEE_NAME = /^\s*easy\s+(?:roller\s+)?(?:rud\s+|door\s+)?opener\s*$/i;
+// True when this roll-up entry has the opener picked.
+export function hasRollupOpener(item) {
+  const opener = rollupOpenerOf(item);
+  return !!opener && opener !== ROLLUP_OPENERS[0];
+}
+export function rollupOpenerOf(item) {
+  if (resolveOpeningType(item) !== "rollup_door") return null;
+  return ROLLUP_OPENERS.includes(item?.opener) ? item.opener : ROLLUP_OPENERS[0];
+}
+
 export function parseOpening(item) {
   const type = resolveOpeningType(item);
   // Unit-aware shared parser: `36" x 80"` → inches, `10' x 11'` → feet,

@@ -1,6 +1,17 @@
 import { calcPanelOptionPrice, deriveCustomRenderType, deriveCustomSidingStyle, resolveSelectedColorOption, leantoWallLabel } from "../data/metalBuildings.data";
 import { getStyleProfile } from "../data/styleProfiles";
 import { buildOrderForm } from "./orderForm.utils";
+import { doorSwingOf, rollupCornersOf, rollupSealOf, rollupOpenerOf, ROLLUP_SEALS, ROLLUP_OPENERS } from "../data/openings";
+
+// Seal / Opener rows for a roll-up — only when something other than the
+// default ("No Seal" / "None") is picked.
+// The Opener row carries its price (Other Fees "Easy Door Opener").
+function rollupExtraRows(seal, opener, openerPrice = 0, sealPrice = 0) {
+  return [
+    ...(seal && seal !== ROLLUP_SEALS[0] ? [{ label: 'Seal', value: seal, price: Number(sealPrice) || 0 }] : []),
+    ...(opener && opener !== ROLLUP_OPENERS[0] ? [{ label: 'Opener', value: opener, price: Number(openerPrice) || 0 }] : []),
+  ];
+}
 
 const DOOR_WINDOW_DOOR_TYPES = new Set([
   "door",
@@ -198,13 +209,17 @@ function buildDoorWindowItems(doorWindowSelections, doorWindowItems) {
         name: entry.name,
         price: Number(entry.price ?? 0),
         type,
+        swing: doorSwingOf({ ...entry, item_type: type }),
+        corners: rollupCornersOf({ ...entry, item_type: type }),
+        seal: rollupSealOf({ ...entry, item_type: type }),
+        opener: rollupOpenerOf({ ...entry, item_type: type }),
       });
     }
   }
   return items;
 }
 
-function buildLeantoOpeningItems(leantos) {
+function buildLeantoOpeningItems(leantos, openerPrice = 0, sealPriceOf = () => 0) {
   const items = [];
   if (!leantos?.length) return items;
   for (const lt of leantos) {
@@ -218,6 +233,11 @@ function buildLeantoOpeningItems(leantos) {
           value: `${sideLabel} Lean-To ${wallKey}`,
           price: Number(entry.price ?? 0),
         });
+        const swing = doorSwingOf(entry);
+        if (swing) items.push({ label: 'Hinges', value: swing });
+        const corners = rollupCornersOf(entry);
+        if (corners) items.push({ label: 'Corners', value: corners });
+        items.push(...rollupExtraRows(rollupSealOf(entry), rollupOpenerOf(entry), openerPrice, sealPriceOf(entry)));
       }
     }
   }
@@ -247,7 +267,9 @@ function buildLeantoSections({
   leantoConnectionFees,
   gaugeLabel,
   braceLabel,
+  certifiedLabel = null,
   leantoCustomWalls = {},
+  leantoWrap = {},
 }) {
   if (!leantos?.length) return [];
   return leantos
@@ -262,7 +284,8 @@ function buildLeantoSections({
       // (lookupLeantoBasePrice → leantoBasePrices map, keyed by side).
       items.push({
         label: `${pfx} Base Price`,
-        value: `${lt.width_ft}'x${lt.length_ft ?? lt.width_ft}'`,
+        // A wrapped corner adds the neighboring lean-to's width (12x25 → 12x37).
+        value: `${lt.width_ft}'x${(lt.length_ft ?? lt.width_ft) + (leantoWrap?.[lt.side_key]?.extraFt ?? 0)}'`,
         price: Number(leantoBasePrices?.[lt.side_key] ?? 0),
       });
 
@@ -299,6 +322,8 @@ function buildLeantoSections({
       if (ltUi.roofPitch) items.push({ label: `${pfx} Roof Pitch`, value: ltUi.roofPitch, price: Number(leantoPitchPrices?.[lt.side_key] ?? 0) });
       if (gaugeLabel) items.push({ label: `${pfx} Gauge`, value: gaugeLabel });
       if (braceLabel) items.push({ label: `${pfx} Brace`, value: braceLabel });
+      // Engineer Certified — same choice as the main building (no extra price).
+      if (certifiedLabel) items.push({ label: `${pfx} Engineer Certified`, value: certifiedLabel });
       items.push({ label: `${pfx} Leg Height`, value: `${lt.height_ft}'` });
 
       // Connection Fee — priced from the DB-configured "Connection Fee" options
@@ -325,6 +350,10 @@ export function buildEstimate(params) {
     length,
     height,
     basePrice = 0,
+    // Price of one Easy Roller opener (Other Fees "Easy Door Opener").
+    rollupOpenerPrice = 0,
+    // (entry) → that roll-up's seal price (Door Seal options, by door size).
+    rollupSealPriceOf = () => 0,
     wallSelections,
     panelFeature,
     panelLocations,
@@ -332,6 +361,9 @@ export function buildEstimate(params) {
     // Custom panels priced for the current size and region (ConfiguratorViewV1).
     customWallRows = null,
     leantoCustomWalls = {},
+    // Lean-to corner wraps: side_key → { corners, extraFt } and fee totals.
+    leantoWrap = {},
+    leantoWrapFees = {},
     panelTypes,
     wallMode,
     walls = {},
@@ -489,7 +521,9 @@ export function buildEstimate(params) {
     leantoConnectionFees,
     gaugeLabel,
     braceLabel,
+    certifiedLabel: structuralAddonLabels["Engineer Certified"] ?? null,
     leantoCustomWalls,
+    leantoWrap,
   });
 
   // Gutters & downspouts — gutter run by calculateGutterPricing, downspout
@@ -524,10 +558,17 @@ export function buildEstimate(params) {
       doorWindowItems
     ),
   ];
-  const leantoOpeningItems = buildLeantoOpeningItems(leantos);
+  const leantoOpeningItems = buildLeantoOpeningItems(leantos, rollupOpenerPrice, rollupSealPriceOf);
   const doorItems = allDoorWindowItems
     .filter((i) => DOOR_WINDOW_DOOR_TYPES.has(i.type.toLowerCase()))
-    .map((i) => ({ label: i.name, value: i.wallLabel, price: i.price }));
+    // Walk doors get a "Hinges: <swing>" row right under them.
+    .flatMap((i) => [
+      { label: i.name, value: i.wallLabel, price: i.price },
+      ...(i.swing ? [{ label: 'Hinges', value: i.swing }] : []),
+      // Roll-up doors get a "Corners: <choice>" row.
+      ...(i.corners ? [{ label: 'Corners', value: i.corners }] : []),
+      ...rollupExtraRows(i.seal, i.opener, rollupOpenerPrice, rollupSealPriceOf({ name: i.name, item_type: i.type, seal: i.seal })),
+    ]);
   const windowItems = allDoorWindowItems
     .filter((i) => DOOR_WINDOW_WINDOW_TYPES.has(i.type.toLowerCase()))
     .map((i) => ({ label: i.name, value: i.wallLabel, price: i.price }));
@@ -600,6 +641,11 @@ export function buildEstimate(params) {
   }
   if (doorItems.length) sections.push({ title: 'Doors & Ramps', items: doorItems });
   if (windowItems.length) sections.push({ title: 'Windows & Accessories', items: windowItems });
+  // Other — one Wraparound Corner row per wrapping lean-to.
+  const wrapItems = Object.entries(leantoWrapFees)
+    .filter(([side]) => (leantoWrap?.[side]?.corners ?? 0) > 0)
+    .map(([side, price]) => ({ label: `${leantoSideLabel(side)} Lean Wraparound Corner`, price: Number(price ?? 0) }));
+  if (wrapItems.length) sections.push({ title: 'Other', items: wrapItems });
   if (leantoOpeningItems.length) sections.push({ title: 'Lean-To Openings', items: leantoOpeningItems });
   if (additionalItems.length) sections.push({ title: 'Additional Options', items: additionalItems });
   if (Array.isArray(customAdjustmentLines) && customAdjustmentLines.length) {

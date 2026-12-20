@@ -401,6 +401,9 @@ const PROFILES = {
       monoSlopePitch: 0.25,
       // Small roof overhang past the front end wall (reference look), feet.
       frontOverhangFt: 1,
+      // Default 3D view from the front-left corner, facing the tall open
+      // side (stall + roll-up door), instead of the low back wall.
+      homeSide: "left",
       // Roof Extension (when selected): 4′ awning off the tall (-X) eave —
       // "tall" draws it on the side instead of the default bay past the back end.
       roofExtensionFt: 4,
@@ -408,7 +411,8 @@ const PROFILES = {
       // Storage room + open stall layout (MonoSlopeBuilding). Applies only
       // while the tall ("left") side is fully enclosed.
       loafing: {
-        storageFt: 10,    // enclosed room depth from the front end (-Z)
+        storageFt: 10,    // enclosed room depth
+        storageAt: "back", // room at the back end (+Z); the open stall is at the front
         openSidePosts: 1, // intermediate tall-side posts across the open stall
       },
       kneeBraces: true,
@@ -457,9 +461,9 @@ const PROFILES = {
       },
       siding: "Horizontal",
       openings: [
-        // posFt -10 on the default 30′ wall → door spans 1′–9′ from the front
-        // corner, inside the 10′ storage room (rendering.loafing.storageFt).
-        { wall: "left", type: "rollup_door", widthFt: 8, heightFt: 8, posFt: -10 },
+        // posFt 10 on the default 30′ wall → door spans 1′–9′ from the back
+        // corner, inside the 10′ storage room (rendering.loafing.storageFt/storageAt).
+        { wall: "left", type: "rollup_door", widthFt: 8, heightFt: 8, posFt: 10 },
       ],
     },
     blockedFeatures: ["roof_pitch"],
@@ -547,6 +551,75 @@ const UTILITY_SETUP = {
   },
 };
 
+// ─── STRAIGHT ROOF BARN DEFAULT DESIGN ──────────────────
+// Open center with an open lean-to on each side under ONE straight roof.
+// Matched on the style NAME. Center size and overhang come from metal_s_style.
+const STRAIGHT_ROOF_BARN_SETUP = {
+  // Base structure prices and sizes come from this style's rows (by name).
+  basePriceStyle: "A Frame Carport",
+  wallMode: "open",
+  roofPitch: "3/12",
+  colors: { Roof: "Red", Trim: "White" },
+  // Feature name → feature option name. Names not found are skipped.
+  addons: {
+    Trusses: "Standard",
+    Brace: "Standard Brace",
+    "Engineer Certified": "125 MPH / 35 PSF",
+  },
+  // The lean-to roofs continue the center roof: same pitch, and a leg height
+  // worked out from it (10' - 12' x 3/12 = 7').
+  straightRoof: true,
+  // Center section size (the leans add 12' on each side → 36' overall).
+  // Used instead of the style's Width/Length/Height in Master Data.
+  size: { width: 12, length: 20, height: 10 },
+  leantos: [
+    { side_key: "left", widthFt: 12, styleKey: "open", wallMode: "open" },
+    { side_key: "right", widthFt: 12, styleKey: "open", wallMode: "open" },
+  ],
+};
+
+// ─── WRAPAROUND LEAN-TOS DEFAULT DESIGN ─────────────────
+// Enclosed 18x25x12 center with a 10x10 roll-up door on the front end and a
+// door and window on the right side, plus open 12' lean-tos on the back and
+// right side (8' legs). Matched on the style NAME.
+const WRAPAROUND_LEANTOS_SETUP = {
+  // Base structure prices and sizes come from this style's rows (by name).
+  basePriceStyle: "A Frame Carport",
+  wallMode: "enclosed",
+  roofPitch: "3/12",
+  size: { width: 18, length: 25, height: 12 },
+  // Color group name → color option name or exact hex value.
+  colors: {
+    Roof: "Bright White",
+    Trim: "Bright White",
+    Siding: "Quaker Grey",
+    Wainscot: "Bright White",
+    "Rollup Door": "Bright White",
+  },
+  // Feature name → feature option name. Names not found are skipped.
+  addons: {
+    Trusses: "Standard",
+    Brace: "Standard Brace",
+    "Engineer Certified": "125 MPH / 35 PSF",
+  },
+  // posFt: feet from the wall's center (negative = toward the front end).
+  // On the 25' right wall the door sits 1'-4' from the front corner and the
+  // window near the middle, its top level with the door.
+  openings: [
+    { wall: "front", type: "rollup_door", widthFt: 10, heightFt: 10, posFt: 0 },
+    { wall: "right", type: "door", widthIn: 36, heightIn: 80, nameHint: "prehung", posFt: -10 },
+    { wall: "right", type: "window", widthIn: 24, heightIn: 36, nameHint: "single pane white w/ grid", posFt: -0.75, sillFt: 44 / 12 },
+  ],
+  // Lean-tos in estimate order. Roof pitch starts at the lean-to default (2/12).
+  leantos: [
+    { side_key: "back", widthFt: 12, heightFt: 8, styleKey: "open", wallMode: "open" },
+    // ui: starting lean-to card choices. The right lean wraps the back corner.
+    { side_key: "right", widthFt: 12, heightFt: 8, styleKey: "open", wallMode: "open", ui: { wrapBack: "Standard Roofline" } },
+  ],
+  // Title shows the width with the side lean-to and its leg height: 30×25×12/8.
+  titleWithLeans: true,
+};
+
 /**
  * The style_id whose base structure prices a style uses: its own, or the style
  * named in its design (RV Cover → A Frame Carport). Falls back to its own when
@@ -563,6 +636,8 @@ export function getBasePriceStyleId(style, styles = []) {
 export function getStyleDefaultSetup(style) {
   if (/\brv\b/i.test(String(style?.name ?? ""))) return RV_COVER_SETUP;
   if (/\butility\b/i.test(String(style?.name ?? ""))) return UTILITY_SETUP;
+  if (/\bstraight\s*roof\b/i.test(String(style?.name ?? ""))) return STRAIGHT_ROOF_BARN_SETUP;
+  if (/\bwrap\s*-?\s*around\b/i.test(String(style?.name ?? ""))) return WRAPAROUND_LEANTOS_SETUP;
   return getStyleProfile(resolveStyleKey(style)).defaultSetup ?? null;
 }
 
