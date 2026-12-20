@@ -59,6 +59,22 @@ function findColorOption(colorGroups, colorOptions, colorSelections, groupName, 
   return resolveSelectedColorOption(colorOptions, group.color_group_id, selectedId);
 }
 
+// Standard colors the 3D preview uses when a part has no color picked
+// (ConfiguratorViewV1 roofColor / wallColor / trimColor fallbacks).
+const STANDARD_COLOR_HEX = { Roof: "#C89B68", Trim: "#C89B68", Siding: "#E0E0E0" };
+
+// Order Form color for a part with no pick: the group's option with the
+// standard hex (its real name), else "Standard" with that swatch. null when
+// the building has no such color group.
+function standardColorOption(colorGroups, colorOptions, groupName) {
+  const hex = STANDARD_COLOR_HEX[groupName];
+  const group = colorGroups?.find((g) => g.name?.toLowerCase() === groupName.toLowerCase());
+  if (!hex || !group) return null;
+  const opt = (colorOptions ?? []).find((o) => o.color_group_id === group.color_group_id
+    && String(o.hex_code ?? "").toUpperCase() === hex);
+  return opt ?? { name: "Standard", hex_code: hex };
+}
+
 function buildWallPanelItems({
   panelFeature,
   panelLocations,
@@ -445,10 +461,14 @@ export function buildEstimate(params) {
   const wainscotColor = findColorOption(colorGroups, colorOptions, colorSelections, 'Wainscot', 'two_tone');
 
   // Order Form Colors column (name + hex swatch).
+  // Parts with no pick show the standard color the 3D preview uses.
+  const formRoof = roofColor ?? standardColorOption(colorGroups, colorOptions, 'Roof');
+  const formTrim = trimColor ?? standardColorOption(colorGroups, colorOptions, 'Trim');
+  const formSiding = sidingColor ?? standardColorOption(colorGroups, colorOptions, 'Siding');
   const colorRows = [
-    roofColor && { label: 'Roof', value: roofColor.name, hex: roofColor.hex_code ?? null },
-    trimColor && { label: 'Trim', value: trimColor.name, hex: trimColor.hex_code ?? null },
-    sidingColor && { label: 'Siding', value: sidingColor.name, hex: sidingColor.hex_code ?? null },
+    formRoof && { label: 'Roof', value: formRoof.name, hex: formRoof.hex_code ?? null },
+    formTrim && { label: 'Trim', value: formTrim.name, hex: formTrim.hex_code ?? null },
+    formSiding && { label: 'Siding', value: formSiding.name, hex: formSiding.hex_code ?? null },
     wainscotColor && { label: 'Wainscot', value: wainscotColor.name, hex: wainscotColor.hex_code ?? null },
     rollupDoorColor && { label: 'Roll-up Door', value: rollupDoorColor.name, hex: rollupDoorColor.hex_code ?? null },
   ].filter(Boolean);
