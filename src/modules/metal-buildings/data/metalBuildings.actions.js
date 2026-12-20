@@ -1286,15 +1286,18 @@ export async function loadPanelTypes() {
 
 export async function loadPanelPricing(featureid) {
   const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
+  // Paged: Supabase returns at most 1,000 rows per request, and this feature
+  // has more (end + side walls), so later panel types were cut off.
+  // panel_pricing_id last keeps the order stable across pages.
+  const data = await fetchAllRows(() => supabase
     .from("metal_m_panel_pricing")
     .select("*, metal_s_panel_type(panel_name, location_type)")
     .eq("feature_id", featureid)
     .order("panel_type_id", { ascending: true })
     .order("width", { ascending: true })
     .order("max_width", { ascending: true })
-    .order("height", { ascending: true });
-  if (error) throw new Error(error.message);
+    .order("height", { ascending: true })
+    .order("panel_pricing_id", { ascending: true }));
   return (data ?? []).map((row) => ({
     ...row,
     panel_type_name: row.metal_s_panel_type?.panel_name ?? "—",
