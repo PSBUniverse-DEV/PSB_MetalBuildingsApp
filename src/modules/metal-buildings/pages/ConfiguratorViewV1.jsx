@@ -18,6 +18,9 @@ import {
   lookupWallPanelPrices,
   lookupWallPanelPrice,
   getCustomWallChoices,
+  withGeneratedTopPanels,
+  limitTopPanelSelections,
+  lookupTopPanelPrice,
   resolveCustomWallRow,
   findCustomWallRow,
   deriveCustomRenderType,
@@ -1291,7 +1294,32 @@ export default function ConfiguratorView({ data: initialData }) {
   const [wallMode, setWallMode] = useState(() => (getStyleDefaultSetup(initStyle)?.walls ? "custom" : getDefaultWallMode(initStyle)));
 
   const panelFeature = features.find((f) => f.pricing_type === "PANEL");
-  const [wallSelections, setWallSelections] = useState({});
+  const [pickedWallSelections, setWallSelections] = useState({});
+
+  // Custom side walls: partial panels hang from the top, 1' up to the wall's
+  // height minus 1'. Sizes missing from the price table are generated.
+  const wallPanelPricing = useMemo(
+    () => withGeneratedTopPanels({ panelPricing, panelTypes, panelPriceRegions, regionId: selectedRegion?.region_id ?? null }),
+    [panelPricing, panelTypes, panelPriceRegions, selectedRegion]
+  );
+  // Largest Top panel for a wall; null for end walls. The right wall is the
+  // low side on the Free Standing Lean To and Loafing Shed.
+  const maxTopPanelFt = useCallback((loc) => {
+    if (loc.location_type !== "side") return null;
+    const lowEave = isFreeStandingLeanto ? effFrontHeight : loafingLowEave;
+    const eave = lowEave != null && String(loc.name ?? "").includes("Right") ? lowEave : height;
+    return Number(eave) - 1;
+  }, [isFreeStandingLeanto, effFrontHeight, loafingLowEave, height]);
+  // A panel too tall for the current height shows as the largest that fits.
+  const wallSelections = useMemo(
+    () => (wallMode === "custom"
+      ? limitTopPanelSelections({
+          selections: pickedWallSelections, panelLocations, panelPricing: wallPanelPricing, panelPriceRegions,
+          regionId: selectedRegion?.region_id ?? null, maxTopFtOf: maxTopPanelFt,
+        })
+      : pickedWallSelections),
+    [wallMode, pickedWallSelections, panelLocations, wallPanelPricing, panelPriceRegions, selectedRegion, maxTopPanelFt]
+  );
 
   // Walls the user explicitly changed (drawer shows selected-only rows)
   const [touchedWallIds, setTouchedWallIds] = useState(() => new Set());
@@ -1316,7 +1344,7 @@ export default function ConfiguratorView({ data: initialData }) {
   // J-Trim wording: Custom walls with a panel cover sides and ends; otherwise
   // it is only for the sides that have a lean-to.
   const hasCustomWallPanel = wallMode === "custom" && panelLocations.some((loc) => {
-    const row = findCustomWallRow(panelPricing, wallSelections[loc.location_id]);
+    const row = findCustomWallRow(wallPanelPricing, wallSelections[loc.location_id]);
     return !!row && deriveCustomRenderType(row) !== false;
   });
   const jTrimOptions = hasCustomWallPanel
@@ -2045,6 +2073,26 @@ export default function ConfiguratorView({ data: initialData }) {
 
   const storageWallTotal = storageWallPrices?.total ?? 0;
 
+  // Side walls: Top panels use the "Panel" price table (Pricing page → Sides &
+  // Ends → Panel); Fully Enclosed uses the enclosed side wall price.
+  const panelTableFeature = useMemo(
+    () => features.find((f) => f.pricing_type !== "PANEL" && ["panel", "panels"].includes(String(f.name ?? "").trim().toLowerCase())),
+    [features]
+  );
+  const topPanelPriceOf = useCallback((row) => lookupTopPanelPrice({
+    row,
+    options,
+    panelTableFeatureId: panelTableFeature?.feature_id ?? null,
+    defaultSiding: DEFAULT_SIDING_STYLE,
+    panelPricing,
+    panelTypes,
+    panelPriceRegions,
+    featureId: baseStructureWallFeature?.feature_id ?? null,
+    regionId: selectedRegion?.region_id ?? null,
+    span: length,
+    height,
+  }), [options, panelTableFeature, panelPricing, panelTypes, panelPriceRegions, baseStructureWallFeature, selectedRegion, length, height]);
+
   // Custom walls: each selected panel's price row for this size and region.
   // Side walls span the building length, end walls the building width.
   const customWallRows = useMemo(() => {
@@ -2054,7 +2102,8 @@ export default function ConfiguratorView({ data: initialData }) {
       const selectedId = wallSelections[loc.location_id];
       if (!selectedId) continue;
       const row = resolveCustomWallRow({
-        panelPricing,
+        panelPricing: wallPanelPricing,
+        topPriceOf: loc.location_type === "side" ? topPanelPriceOf : null,
         panelPriceRegions,
         regionId: selectedRegion?.region_id ?? null,
         panelPricingId: selectedId,
@@ -2064,7 +2113,7 @@ export default function ConfiguratorView({ data: initialData }) {
       if (row) rows[loc.location_id] = row;
     }
     return rows;
-  }, [wallMode, panelLocations, wallSelections, panelPricing, panelPriceRegions, selectedRegion, width, length, height]);
+  }, [wallMode, panelLocations, wallSelections, wallPanelPricing, topPanelPriceOf, panelPriceRegions, selectedRegion, width, length, height]);
 
   const panelPrice = useMemo(() => {
     if (!panelFeature) return 0;
@@ -2630,7 +2679,7 @@ export default function ConfiguratorView({ data: initialData }) {
       // row's option_name (metal_m_panel_pricing has no render_type column).
       // deriveCustomRenderType handles "Extended Gable End - N' Panel" →
       // ext_gable_N, "Top - N' Panel" → top_N, "Open" → false (frame only).
-      const row = findCustomWallRow(panelPricing, wallSelections[loc.location_id]);
+      const row = findCustomWallRow(wallPanelPricing, wallSelections[loc.location_id]);
       if (row) wallType = deriveCustomRenderType(row);
       if (loc.name.includes("Front")) result.front = wallType;
       else if (loc.name.includes("Back")) result.back = wallType;
@@ -2638,7 +2687,7 @@ export default function ConfiguratorView({ data: initialData }) {
       else if (loc.name.includes("Right")) result.right = wallType;
     }
     return result;
-  }, [panelFeature, panelLocations, panelPricing, wallSelections, wallMode]);
+  }, [panelFeature, panelLocations, wallPanelPricing, wallSelections, wallMode]);
 
   // Step Down Barn: the center front defaults to gable-only (open porch), and
   // the center's left/right walls default open so each step-down wing is open
@@ -3348,7 +3397,7 @@ export default function ConfiguratorView({ data: initialData }) {
     if (wallMode !== "custom" || !panelFeature) return empty;
     const result = { ...empty };
     for (const loc of panelLocations) {
-      const row = findCustomWallRow(panelPricing, wallSelections[loc.location_id]);
+      const row = findCustomWallRow(wallPanelPricing, wallSelections[loc.location_id]);
       const style = row ? deriveCustomSidingStyle(row) : null;
       if (loc.name.includes("Front")) result.front = style;
       else if (loc.name.includes("Back")) result.back = style;
@@ -3356,7 +3405,7 @@ export default function ConfiguratorView({ data: initialData }) {
       else if (loc.name.includes("Right")) result.right = style;
     }
     return result;
-  }, [panelFeature, panelLocations, panelPricing, wallSelections, wallMode]);
+  }, [panelFeature, panelLocations, wallPanelPricing, wallSelections, wallMode]);
 
   // ─── 3D PREVIEW PROPS ────────────────────────────────────
   // Read-only derivations for the 3D renderer — no pricing impact.
@@ -4134,7 +4183,9 @@ export default function ConfiguratorView({ data: initialData }) {
                   // Custom wall options come from metal_m_panel_pricing where the
                   // panel type is "Custom" (matched to this wall's location_type).
                   const locOpts = getCustomWallChoices({
-                    panelPricing,
+                    panelPricing: wallPanelPricing,
+                    maxTopFt: maxTopPanelFt(loc),
+                    topPriceOf: loc.location_type === "side" ? topPanelPriceOf : null,
                     panelTypes,
                     panelPriceRegions,
                     regionId: selectedRegion?.region_id ?? null,

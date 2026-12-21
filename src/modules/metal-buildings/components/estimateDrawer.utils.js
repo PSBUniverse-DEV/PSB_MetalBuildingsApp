@@ -464,7 +464,8 @@ export function buildEstimate(params) {
   // Parts with no pick show the standard color the 3D preview uses.
   const formRoof = roofColor ?? standardColorOption(colorGroups, colorOptions, 'Roof');
   const formTrim = trimColor ?? standardColorOption(colorGroups, colorOptions, 'Trim');
-  const formSiding = sidingColor ?? standardColorOption(colorGroups, colorOptions, 'Siding');
+  // Siding only matters when the building has walls (an open carport has none).
+  const formSiding = wallMode === 'open' ? null : (sidingColor ?? standardColorOption(colorGroups, colorOptions, 'Siding'));
   const colorRows = [
     formRoof && { label: 'Roof', value: formRoof.name, hex: formRoof.hex_code ?? null },
     formTrim && { label: 'Trim', value: formTrim.name, hex: formTrim.hex_code ?? null },
@@ -503,8 +504,10 @@ export function buildEstimate(params) {
   structureItems.push({ label: 'Style', value: styleName });
   structureItems.push({ label: 'Base Price', value: `${width}'×${length}'`, price: Number(basePrice) });
   if (structuralAddonByLabel["Installation Surface"]) structureItems.push(structuralAddonByLabel["Installation Surface"]);
-  if (roofColor) structureItems.push({ label: 'Roof', value: roofColor.name, price: Number(roofColor.upcharge ?? 0) });
-  if (trimColor) structureItems.push({ label: 'Trim Colors', value: trimColor.name, price: Number(trimColor.upcharge ?? 0) });
+  // Colors are always listed — a part with no pick shows its standard color
+  // (formRoof/formTrim/formSiding); only a picked color carries its upcharge.
+  if (formRoof) structureItems.push({ label: 'Roof', value: formRoof.name, price: roofColor ? Number(roofColor.upcharge ?? 0) : 0 });
+  if (formTrim) structureItems.push({ label: 'Trim Colors', value: formTrim.name, price: trimColor ? Number(trimColor.upcharge ?? 0) : 0 });
   if (roofing) structureItems.push({ label: 'Roof Style', value: roofingLabel, price: Number(roofStyleBasePrice ?? 0) });
   if (roofPitch) structureItems.push({ label: 'Roof Pitch', value: roofPitch, price: Number(roofPitchUpcharge ?? 0) });
   if (roofOverhang) structureItems.push({ label: 'Roof Overhang', value: roofOverhang, price: Number(roofOverhangUpcharge ?? 0) });
@@ -522,7 +525,7 @@ export function buildEstimate(params) {
       price: Number(snowLoadUpcharge ?? 0),
     });
   }
-  if (sidingColor) structureItems.push({ label: 'Siding', value: sidingColor.name, price: Number(sidingColor.upcharge ?? 0) });
+  if (formSiding) structureItems.push({ label: 'Siding', value: formSiding.name, price: sidingColor ? Number(sidingColor.upcharge ?? 0) : 0 });
   if (wainscotColor) structureItems.push({ label: 'Wainscot', value: wainscotColor.name, price: Number(wainscotColor.upcharge ?? 0) });
   if (rollupDoorColor) structureItems.push({ label: 'Roll-up Door Color', value: rollupDoorColor.name, price: Number(rollupDoorColor.upcharge ?? 0) });
   // Wall panel rows, plus the "Add J-Trim (Sides)" rows — one "<Side> Side
