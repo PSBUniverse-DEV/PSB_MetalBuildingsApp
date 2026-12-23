@@ -2073,17 +2073,10 @@ export default function ConfiguratorView({ data: initialData }) {
 
   const storageWallTotal = storageWallPrices?.total ?? 0;
 
-  // Side walls: Top panels use the "Panel" price table (Pricing page → Sides &
-  // Ends → Panel); Fully Enclosed uses the enclosed side wall price.
-  const panelTableFeature = useMemo(
-    () => features.find((f) => f.pricing_type !== "PANEL" && ["panel", "panels"].includes(String(f.name ?? "").trim().toLowerCase())),
-    [features]
-  );
+  // Side walls: Custom panels use the Fully Enclosed side wall price lookup
+  // (Top - N' = N' tall wall; Fully Enclosed = building height).
   const topPanelPriceOf = useCallback((row) => lookupTopPanelPrice({
     row,
-    options,
-    panelTableFeatureId: panelTableFeature?.feature_id ?? null,
-    defaultSiding: DEFAULT_SIDING_STYLE,
     panelPricing,
     panelTypes,
     panelPriceRegions,
@@ -2091,7 +2084,7 @@ export default function ConfiguratorView({ data: initialData }) {
     regionId: selectedRegion?.region_id ?? null,
     span: length,
     height,
-  }), [options, panelTableFeature, panelPricing, panelTypes, panelPriceRegions, baseStructureWallFeature, selectedRegion, length, height]);
+  }), [panelPricing, panelTypes, panelPriceRegions, baseStructureWallFeature, selectedRegion, length, height]);
 
   // Custom walls: each selected panel's price row for this size and region.
   // Side walls span the building length, end walls the building width.

@@ -455,8 +455,9 @@ export function resolveCustomWallRow({ panelPricing = [], panelPriceRegions = {}
   const score = (row) => (row.height != null ? 2 : 0) + (row.width != null || row.max_width != null ? 1 : 0);
   const best = [...pool].sort((a, b) => score(b) - score(a))[0];
   const row = best ?? { ...selected, price: null };
-  // Side walls: Top panels always use the "Panel" price table; other panels
-  // without their own price (Fully Enclosed) use the enclosed wall price.
+  // Side walls: every Top panel uses the Fully Enclosed side wall price at the
+  // panel's height; other panels without their own price (Fully Enclosed) use
+  // it at the building height.
   if (!topPriceOf || (customTopPanelFt(row) == null && row.price != null)) return row;
   return { ...row, price: topPriceOf(row) };
 }
@@ -626,49 +627,27 @@ export function withGeneratedTopPanels({ panelPricing = [], panelTypes = [], pan
 }
 
 /**
- * Price of a side-wall "Top - N'" panel from the "Panel" feature options
- * (Pricing page → Sides & Ends → Panel): "3' Panel Horizontal/Vertical Price"
- * rows with a Width (the panel's height, 3') and a building Length range.
- * The row for the siding and length is priced per foot of panel height, so a
- * 6' panel costs two 3' panels and a 1/2 panel costs half.
- * Region rule: a row mapped to the region wins, then unrestricted rows.
- * Returns null when no row covers the length.
+ * Side-wall price of a Custom panel, looked up exactly like a Fully Enclosed
+ * side wall in Enclosed mode (panel type "Fully Enclosed" (side), building
+ * length within Width–Max Width, exact height, region rule) — no math.
+ * The height looked up: a "Top - N'" panel's N; "Fully Enclosed" = the
+ * building height. Top panels of 5' and below cost half of the enclosed side
+ * wall price at twice their height (Top - 5' = 10' wall ÷ 2, Top - 4' = 8' wall
+ * ÷ 2, Top - 3' = 6' wall ÷ 2); the 1/2 panel costs the same as Top - 3'.
+ * null when no row matches.
  */
-function lookupPanelTablePrice({ options, featureId, regionId, span, ft, siding }) {
-  if (featureId == null) return null;
-  const num = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
-  const matches = (options ?? [])
-    .filter((o) => o.feature_id === featureId && o.is_active !== false)
-    .filter((o) => String(o.name ?? "").toLowerCase().includes(siding))
-    .filter((o) => {
-      const min = num(o.min_length), max = num(o.max_length);
-      return (min == null || Number(span) >= min) && (max == null || Number(span) <= max);
-    })
-    .sort((a, b) => (num(a.max_length) ?? Infinity) - (num(b.max_length) ?? Infinity));
-  const regionsOf = (o) => (o.metal_m_region_feature_option ?? []).map((m) => String(m.region_id));
-  const option = matches.find((o) => regionsOf(o).includes(String(regionId)))
-    ?? matches.find((o) => regionsOf(o).length === 0);
-  if (!option || !(Number(option.price) > 0)) return null;
-  const optionFt = num(option.min_width) || num(option.max_width) || 3;
-  return round2((Number(option.price) * ft) / optionFt);
-}
+const SMALL_TOP_PANEL_MAX_FT = 5;
 
-/**
- * Side-wall price of a Custom panel. Top panels: the "Panel" price table (see
- * lookupPanelTablePrice). "Fully Enclosed": the enclosed side wall price at the
- * building height. null when nothing matches.
- */
-export function lookupTopPanelPrice({ row, options = [], panelTableFeatureId = null, defaultSiding = "Horizontal", panelPricing, panelTypes, panelPriceRegions, featureId, regionId, span, height = null }) {
-  const ft = customTopPanelFt(row);
-  if (ft != null) {
-    const siding = deriveCustomSidingStyle(row) ?? String(defaultSiding).toLowerCase();
-    return lookupPanelTablePrice({ options, featureId: panelTableFeatureId, regionId, span, ft, siding });
+export function lookupTopPanelPrice({ row, panelPricing, panelTypes, panelPriceRegions, featureId, regionId, span, height = null }) {
+  const topFt = customTopPanelFt(row);
+  const ft = topFt ?? (isFullyEnclosedRow(row) ? Number(height) : null);
+  if (ft == null || !(ft > 0) || featureId == null) return null;
+  const lookup = (h) => lookupWallPanelPrice({ panelPricing, panelTypes, panelPriceRegions, featureId, regionId, locationType: "side", keyword: "closed", width: span, height: h });
+  if (topFt != null && topFt <= SMALL_TOP_PANEL_MAX_FT) {
+    const base = lookup(Math.max(topFt, 3) * 2);
+    return base ? round2(base / 2) : null;
   }
-  if (!isFullyEnclosedRow(row) || height == null || featureId == null) return null;
-  const query = { panelPricing, panelTypes, panelPriceRegions, featureId, regionId, locationType: "side", keyword: "closed", width: span, height };
-  return lookupWallPanelPrice({ ...query, sidingStyle: deriveCustomSidingStyle(row) ?? "" })
-    || lookupWallPanelPrice(query)
-    || null;
+  return lookup(ft) || null;
 }
 
 /**
