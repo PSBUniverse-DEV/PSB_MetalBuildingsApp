@@ -64,6 +64,18 @@ const ROOF_STYLE_OPTIONS = ["Horizontal", "Vertical"];
 // Siding Style is a fixed selection of panel orientations.
 const SIDING_STYLE_OPTIONS = ["Horizontal", "Vertical"];
 
+// Panel Location Type (metal_m_panel_pricing.panel_location_type): the same
+// "side" / "end" values as metal_s_panel_type.location_type. Blank = all walls.
+const PANEL_LOCATION_TYPES = [
+  { value: "side", label: "Side" },
+  { value: "end", label: "End" },
+];
+
+function panelLocationTypeLabel(value) {
+  if (!value) return "All walls";
+  return PANEL_LOCATION_TYPES.find((t) => t.value === value)?.label ?? value;
+}
+
 // Renders the dropdown options; keeps any pre-existing/legacy free-text value
 // (e.g. "Regular", "A-Frame") visible so admins can see it and switch it.
 function roofStyleOptions(currentValue) {
@@ -315,9 +327,11 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
   // the length-bucketed connection fees ("Connection Fee (0-20)", …), each of which
   // can be region-scoped via metal_m_region_feature_option.
   const isConnectionFeeFeature = normFeatureName === "connection fee" || normFeatureName === "connection fees";
-  // "Panel" — the PER_WALL feature (options in metal_s_feature_option); region-scoped
-  // via metal_m_region_feature_option like the connection fee.
+  // "Panel" — a PER_WALL feature whose rows live in metal_m_panel_pricing, like
+  // the PANEL features. Its pricing type stays PER_WALL: the configurator uses
+  // the first PANEL feature for the building walls.
   const isPanelFeature = normFeatureName === "panel" || normFeatureName === "panels";
+  const usesPanelPricing = feature?.pricing_type === "PANEL" || isPanelFeature;
   const isAnchorPackageFeature = normFeatureName === "anchor package";
   const isTrussesFeature = normFeatureName === "trusses";
   const isGutterDownspoutFeature = /gutter|downspout/.test(normFeatureName);
@@ -335,7 +349,7 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
         } else if (feature.pricing_type === "MATRIX") {
           const data = isLegHeightFeature ? await loadLegHeightPrices(feature.feature_id) : await loadMatrixPrices(feature.feature_id);
           if (!cancelled) setMatrixPrices(data);
-        } else if (feature.pricing_type === "PANEL") {
+        } else if (usesPanelPricing) {
           const data = await loadPanelPricing(feature.feature_id);
           if (!cancelled) setPanelPricing(data);
         } else if (feature.pricing_type === "RATE") {
@@ -364,7 +378,7 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
       }
     })();
     return () => { cancelled = true; };
-  }, [feature.feature_id, feature.pricing_type, isLegHeightFeature, isRollupDoorFeature, isDoorFeature, isSnowLoadFeature]);
+  }, [feature.feature_id, feature.pricing_type, usesPanelPricing, isLegHeightFeature, isRollupDoorFeature, isDoorFeature, isSnowLoadFeature]);
 
   // Keep the sticky table header offset equal to the height of the sticky
   // filter toolbar so the header sits just below the filters.
@@ -436,7 +450,7 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
 
   const itemCount = isSnowLoadFeature ? snowRows.length
     : feature.pricing_type === "MATRIX" ? matrixPrices.length
-    : feature.pricing_type === "PANEL" ? panelPricing.length
+    : usesPanelPricing ? panelPricing.length
     : feature.pricing_type === "COLOR" ? colorGroups.length
     : feature.pricing_type === "RATE" ? rates.length
     : (feature.pricing_type === "PER_ITEM" || isRollupDoorFeature || isDoorFeature) ? doorWindowItems.length
@@ -496,13 +510,13 @@ function FeatureDetail({ feature, styles, regions, legTypes, framings, categorie
             {feature.pricing_type === "MATRIX" && !isRoofStyleFeature && !isLegHeightFeature && (
               <MatrixEditor featureId={feature.feature_id} prices={matrixPrices} styles={styles} regions={regions} framings={framings} isLeanFeature={isLeanFeature} onRefresh={async () => setMatrixPrices(await loadMatrixPrices(feature.feature_id))} />
             )}
-            {feature.pricing_type === "PANEL" && <PanelEditor featureId={feature.feature_id} panelPricing={panelPricing} regions={regions} panelScope={panelScope} onRefresh={async () => setPanelPricing(await loadPanelPricing(feature.feature_id))} />}
+            {usesPanelPricing && <PanelEditor key={feature.feature_id} featureId={feature.feature_id} panelPricing={panelPricing} regions={regions} panelScope={panelScope} typeRequired={!isPanelFeature} onRefresh={async () => setPanelPricing(await loadPanelPricing(feature.feature_id))} />}
             {feature.pricing_type === "RATE" && <RateEditor featureId={feature.feature_id} rates={rates} onRefresh={async () => setRates(await loadRates(feature.feature_id))} />}
             {feature.pricing_type === "COLOR" && <ColorEditor featureId={feature.feature_id} groups={colorGroups} onRefresh={async () => setColorGroups(await loadColorGroups(feature.feature_id))} />}
             {feature.pricing_type === "PER_ITEM" && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} onRefresh={async () => setDoorWindowItems(await loadDoorWindowItems(feature.feature_id))} />}
             {isRollupDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="rollup_door" onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("rollup_door"))} />}
             {isDoorFeature && <DoorWindowEditor featureId={feature.feature_id} items={doorWindowItems} regions={regions} fixedType="door" hideSortColumn onRefresh={async () => setDoorWindowItems(await loadDoorWindowItemsByType("door"))} />}
-            {!["MATRIX", "PANEL", "RATE", "COLOR", "PER_ITEM"].includes(feature.pricing_type) && !isRollupDoorFeature && !isDoorFeature && <OptionsEditor featureId={feature.feature_id} options={options} isMultiplier={isRoofPitchFeature || isRoofOverhangFeature} allowedDimensions={(isInstallationSurfaceFeature || isConcreteSealantFeature || isInsulationMaterialFeature || isColoredScrewsFeature || isFrameGaugeFeature || isOtherFeesFeature || isTrussesFeature || isGutterDownspoutFeature) ? [] : isRoofOverhangFeature ? ["width", "length"] : isWindowFeature ? ["width", "height"] : normFeatureName === "custom frameout" ? ["width", "length", "height"] : isCustomFrameoutFeature ? ["width", "height"] : isAnchorPackageFeature ? ["width", "length"] : undefined} singleValueDimensions={(isWindowFeature || (isCustomFrameoutFeature && normFeatureName !== "custom frameout")) ? ["width", "height"] : []} regions={regions} enableRegions={isCustomFrameoutFeature || isConnectionFeeFeature || isOtherFeesFeature || isPanelFeature || isWindowFeature} regionPredicate={isOtherFeesFeature ? (o) => /connection/i.test(String(o?.name ?? "")) : null} dimensionsBeforePrice={isCustomFrameoutFeature} nameLabel={normFeatureName === "custom frameout" ? "Width Tag" : "Option Name"} showWallLocation={normFeatureName === "custom frameout"} hideName={isAnchorPackageFeature} featureName={feature.name} onRefresh={async () => setOptions(await loadOptions(feature.feature_id))} />}
+            {!usesPanelPricing && !["MATRIX", "PANEL", "RATE", "COLOR", "PER_ITEM"].includes(feature.pricing_type) && !isRollupDoorFeature && !isDoorFeature && <OptionsEditor featureId={feature.feature_id} options={options} isMultiplier={isRoofPitchFeature || isRoofOverhangFeature} allowedDimensions={(isInstallationSurfaceFeature || isConcreteSealantFeature || isInsulationMaterialFeature || isColoredScrewsFeature || isFrameGaugeFeature || isOtherFeesFeature || isTrussesFeature || isGutterDownspoutFeature) ? [] : isRoofOverhangFeature ? ["width", "length"] : isWindowFeature ? ["width", "height"] : normFeatureName === "custom frameout" ? ["width", "length", "height"] : isCustomFrameoutFeature ? ["width", "height"] : isAnchorPackageFeature ? ["width", "length"] : undefined} singleValueDimensions={(isWindowFeature || (isCustomFrameoutFeature && normFeatureName !== "custom frameout")) ? ["width", "height"] : []} regions={regions} enableRegions={isCustomFrameoutFeature || isConnectionFeeFeature || isOtherFeesFeature || isPanelFeature || isWindowFeature} regionPredicate={isOtherFeesFeature ? (o) => /connection/i.test(String(o?.name ?? "")) : null} dimensionsBeforePrice={isCustomFrameoutFeature} nameLabel={normFeatureName === "custom frameout" ? "Width Tag" : "Option Name"} showWallLocation={normFeatureName === "custom frameout"} hideName={isAnchorPackageFeature} featureName={feature.name} onRefresh={async () => setOptions(await loadOptions(feature.feature_id))} />}
           </>
         )}
       </div>
@@ -2523,14 +2537,14 @@ function panelPricingRowLabel(row, panelTypes) {
   return `${type} / ${size}`;
 }
 
-function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope = null }) {
+function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope = null, typeRequired = true }) {
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [viewRow, setViewRow] = useState(null);
 
   const [panelTypes, setPanelTypes] = useState([]);
-  const [addForm, setAddForm] = useState({ panel_type_id: "", option_name: "", width: "", max_width: "", height: "", price: "", siding_style: "Horizontal", selectedRegionIds: [] });
+  const [addForm, setAddForm] = useState({ panel_type_id: "", panel_location_type: "", option_name: "", width: "", max_width: "", height: "", price: "", siding_style: "Horizontal", selectedRegionIds: [] });
   const [editForm, setEditForm] = useState({ panel_type_id: "", option_name: "", width: "", max_width: "", height: "", price: "", siding_style: "", selectedRegionIds: [] });
 
   // Default panel type: "Fully Enclosed" sidewall, if present.
@@ -2598,14 +2612,15 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
   const handleAdd = useCallback(async () => {
     const price = parseFloat(parseCurrencyInput(addForm.price));
     if (isNaN(price) || price <= 0) { toastError("Price is required"); return; }
-    if (!addForm.panel_type_id) { toastError("Panel Type is required"); return; }
+    if (typeRequired && !addForm.panel_type_id) { toastError("Panel Type is required"); return; }
     if (addForm.width && addForm.max_width && Number(addForm.max_width) < Number(addForm.width)) { toastError("Max Width must be greater than or equal to Width"); return; }
 
     setSaving(true);
     try {
       const result = await upsertPanelPricing({
         feature_id: featureId,
-        panel_type_id: parseInt(addForm.panel_type_id),
+        panel_type_id: addForm.panel_type_id ? parseInt(addForm.panel_type_id) : null,
+        panel_location_type: addForm.panel_location_type || null,
         width: addForm.width ? parseInt(addForm.width) : null,
         max_width: addForm.max_width ? parseInt(addForm.max_width) : null,
         height: addForm.height ? parseInt(addForm.height) : null,
@@ -2627,7 +2642,7 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
       await onRefresh();
     } catch (err) { toastError(err.message); }
     finally { setSaving(false); }
-  }, [addForm, featureId, onRefresh, defaultPanelTypeId]);
+  }, [addForm, featureId, onRefresh, defaultPanelTypeId, typeRequired]);
 
   // EDIT
 
@@ -2636,6 +2651,7 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
     const regIds = regionSelections[row.panel_pricing_id] ?? originalRegionRef.current[String(row.panel_pricing_id)] ?? [];
     setEditForm({
       panel_type_id: row.panel_type_id ?? "",
+      panel_location_type: row.panel_location_type ?? "",
       option_name: row.option_name ?? "",
       width: row.width ?? "",
       max_width: row.max_width ?? "",
@@ -2649,7 +2665,7 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
   const handleSave = useCallback(async () => {
     const price = parseFloat(parseCurrencyInput(editForm.price));
     if (isNaN(price) || price <= 0) { toastError("Price is required"); return; }
-    if (!editForm.panel_type_id) { toastError("Panel Type is required"); return; }
+    if (typeRequired && !editForm.panel_type_id) { toastError("Panel Type is required"); return; }
     if (editForm.width && editForm.max_width && Number(editForm.max_width) < Number(editForm.width)) { toastError("Max Width must be greater than or equal to Width"); return; }
 
     setSaving(true);
@@ -2657,7 +2673,8 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
       await upsertPanelPricing({
         feature_id: featureId,
         panel_pricing_id: editingId,
-        panel_type_id: parseInt(editForm.panel_type_id),
+        panel_type_id: editForm.panel_type_id ? parseInt(editForm.panel_type_id) : null,
+        panel_location_type: editForm.panel_location_type || null,
         width: editForm.width ? parseInt(editForm.width) : null,
         max_width: editForm.max_width ? parseInt(editForm.max_width) : null,
         height: editForm.height ? parseInt(editForm.height) : null,
@@ -2686,7 +2703,7 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
       await onRefresh();
     } catch (err) { toastError(err.message); }
     finally { setSaving(false); }
-  }, [editForm, editingId, featureId, onRefresh]);
+  }, [editForm, editingId, featureId, onRefresh, typeRequired]);
 
   const handleCancel = useCallback(() => {
     setEditingId(null);
@@ -2724,6 +2741,18 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
           </select>
         )
         : (panelTypeLabel(panelTypes.find((pt) => pt.panel_type_id === row?.panel_type_id)) || (row?.panel_type_id ?? "—")),
+    },
+    {
+      key: "panel_location_type", label: "Panel Location Type", width: 170, sortable: true,
+      sortValue: (row) => panelLocationTypeLabel(row.panel_location_type),
+      render: (row) => editingId === row.panel_pricing_id
+        ? (
+          <select className="form-select form-select-sm" value={editForm.panel_location_type ?? ""} onChange={(e) => setEditForm((p) => ({ ...p, panel_location_type: e.target.value }))}>
+            <option value="">All walls</option>
+            {PANEL_LOCATION_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+          </select>
+        )
+        : panelLocationTypeLabel(row.panel_location_type),
     },
     {
       key: "option_name", label: "Option Name", width: 160, sortable: true,
@@ -2820,11 +2849,17 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
     const ids = panelScope && panelTypes.length > 0 ? new Set(panelTypes.map((pt) => pt.panel_type_id)) : null;
     return panelPricing
       .filter((row) => !ids || ids.has(row.panel_type_id))
-      .map((row) => ({ ...row, width_range: formatPanelWidthRange(row) }));
+      .map((row) => ({
+        ...row,
+        width_range: formatPanelWidthRange(row),
+        // Typed by hand as "Side" or "side": same value.
+        panel_location_type: String(row.panel_location_type ?? "").trim().toLowerCase() || null,
+      }));
   }, [panelPricing, panelScope, panelTypes]);
 
   const panelFilterConfig = useMemo(() => createFilterConfig([
     { key: "panel_type_id", label: "Panel Type", type: TABLE_FILTER_TYPES.SELECT, options: panelTypes.map((pt) => ({ label: panelTypeLabel(pt), value: String(pt.panel_type_id) })) },
+    { key: "panel_location_type", label: "Panel Location Type", type: TABLE_FILTER_TYPES.SELECT, options: PANEL_LOCATION_TYPES },
     { key: "option_name", label: "Option Name", type: TABLE_FILTER_TYPES.TEXT },
     { key: "width_range", label: "Width Range", type: TABLE_FILTER_TYPES.TEXT },
     { key: "height", label: "Wall Height", type: TABLE_FILTER_TYPES.TEXT },
@@ -2859,7 +2894,7 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
       <Modal title="Add Panel Price" show={addOpen} onHide={() => setAddOpen(false)} size="lg">
         <div className="row g-2 mb-3">
           <div className="col-4">
-            <label className="form-label small mb-1">Panel Type *</label>
+            <label className="form-label small mb-1">Panel Type{typeRequired ? " *" : ""}</label>
             <select className="form-select form-select-sm" value={addForm.panel_type_id} onChange={(e) => setAddForm({ ...addForm, panel_type_id: e.target.value })}>
               <option value="">Select…</option>
               {panelTypes.map((pt) => <option key={pt.panel_type_id} value={pt.panel_type_id}>{panelTypeLabel(pt)}</option>)}
@@ -2886,11 +2921,18 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
           </div>
         </div>
         <div className="row g-2 mb-3">
-          <div className="col-6">
+          <div className="col-4">
+            <label className="form-label small mb-1">Panel Location Type</label>
+            <select className="form-select form-select-sm" value={addForm.panel_location_type ?? ""} onChange={(e) => setAddForm({ ...addForm, panel_location_type: e.target.value })}>
+              <option value="">All walls</option>
+              {PANEL_LOCATION_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </select>
+          </div>
+          <div className="col-4">
             <label className="form-label small mb-1">Option Name</label>
             <input className="form-control form-control-sm" value={addForm.option_name} onChange={(e) => setAddForm({ ...addForm, option_name: e.target.value })} placeholder="e.g. Fully Enclosed" />
           </div>
-          <div className="col-6">
+          <div className="col-4">
             <label className="form-label small mb-1">Price ($) *</label>
             <input className="form-control form-control-sm" value={addForm.price} onChange={(e) => setAddForm({ ...addForm, price: formatCurrencyInput(e.target.value) })} />
           </div>
@@ -2930,6 +2972,7 @@ function PanelEditor({ featureId, panelPricing, regions, onRefresh, panelScope =
         title="Panel Price"
         fields={viewRow ? [
           { label: "Panel Type", value: panelTypeLabel(panelTypes.find((pt) => pt.panel_type_id === viewRow.panel_type_id)) || (viewRow.panel_type_id ?? "—") },
+          { label: "Panel Location Type", value: panelLocationTypeLabel(viewRow.panel_location_type) },
           { label: "Option Name", value: viewRow.option_name ?? "—" },
           { label: "Width", value: formatPanelWidthRange(viewRow) },
           { label: "Height", value: viewRow.height != null ? viewRow.height : "—" },

@@ -1315,6 +1315,7 @@ export async function upsertPanelPricing(row) {
     price: row.price,
     siding_style: row.siding_style,
     option_name: row.option_name,
+    panel_location_type: row.panel_location_type || null,
   };
   if (row.panel_pricing_id) {
     const { data, error } = await supabase

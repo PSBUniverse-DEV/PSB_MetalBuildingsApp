@@ -1296,18 +1296,19 @@ export default function ConfiguratorView({ data: initialData }) {
   const panelFeature = features.find((f) => f.pricing_type === "PANEL");
   const [pickedWallSelections, setWallSelections] = useState({});
 
-  // Custom side walls: partial panels hang from the top, 1' up to the wall's
-  // height minus 1'. Sizes missing from the price table are generated.
+  // Custom walls: partial panels hang from the top (Top panels on the sides,
+  // Extended Gables on the ends), up to the wall's height minus 1'. Sizes
+  // missing from the price table are generated.
   const wallPanelPricing = useMemo(
     () => withGeneratedTopPanels({ panelPricing, panelTypes, panelPriceRegions, regionId: selectedRegion?.region_id ?? null }),
     [panelPricing, panelTypes, panelPriceRegions, selectedRegion]
   );
-  // Largest Top panel for a wall; null for end walls. The right wall is the
-  // low side on the Free Standing Lean To and Loafing Shed.
+  // Largest partial panel for a wall. The right wall is the low side on the
+  // Free Standing Lean To and Loafing Shed; their ends hang from the low side.
   const maxTopPanelFt = useCallback((loc) => {
-    if (loc.location_type !== "side") return null;
     const lowEave = isFreeStandingLeanto ? effFrontHeight : loafingLowEave;
-    const eave = lowEave != null && String(loc.name ?? "").includes("Right") ? lowEave : height;
+    const usesLowEave = loc.location_type === "end" || String(loc.name ?? "").includes("Right");
+    const eave = lowEave != null && usesLowEave ? lowEave : height;
     return Number(eave) - 1;
   }, [isFreeStandingLeanto, effFrontHeight, loafingLowEave, height]);
   // A panel too tall for the current height shows as the largest that fits.
@@ -2073,18 +2074,33 @@ export default function ConfiguratorView({ data: initialData }) {
 
   const storageWallTotal = storageWallPrices?.total ?? 0;
 
-  // Side walls: Custom panels use the Fully Enclosed side wall price lookup
-  // (Top - N' = N' tall wall; Fully Enclosed = building height).
-  const topPanelPriceOf = useCallback((row) => lookupTopPanelPrice({
+  // Siding direction of the walls (3D preview and Extended Gable prices).
+  const sidingDirection = useMemo(() => {
+    const opt = sidingOptionsAll.find((o) => o.option_id === sidingOptionId);
+    if (!opt) {
+      // No Siding Panel choice → the style profile's default siding
+      // (defaultSetup.siding, e.g. Commercial "Vertical"); else horizontal.
+      const def = String(getStyleProfile(resolveStyleKey(selectedStyle))?.defaultSetup?.siding ?? "").toLowerCase();
+      return def.includes("vertical") ? "vertical" : "horizontal";
+    }
+    return opt?.name?.toLowerCase().includes("vertical") ? "vertical" : "horizontal";
+  }, [sidingOptionsAll, sidingOptionId, selectedStyle]);
+
+  // Custom panels use the Fully Enclosed wall price lookup of their wall, side
+  // or end (N' panel = N' tall wall; Fully Enclosed = building height).
+  // Panels of 3' and below use the Panel page prices.
+  const topPanelPriceOf = useCallback((row, locationType) => lookupTopPanelPrice({
     row,
+    sidingStyle: sidingDirection,
+    locationType,
     panelPricing,
     panelTypes,
     panelPriceRegions,
     featureId: baseStructureWallFeature?.feature_id ?? null,
     regionId: selectedRegion?.region_id ?? null,
-    span: length,
+    span: locationType === "end" ? width : length,
     height,
-  }), [panelPricing, panelTypes, panelPriceRegions, baseStructureWallFeature, selectedRegion, length, height]);
+  }), [panelPricing, panelTypes, panelPriceRegions, baseStructureWallFeature, selectedRegion, width, length, height, sidingDirection]);
 
   // Custom walls: each selected panel's price row for this size and region.
   // Side walls span the building length, end walls the building width.
@@ -2096,7 +2112,7 @@ export default function ConfiguratorView({ data: initialData }) {
       if (!selectedId) continue;
       const row = resolveCustomWallRow({
         panelPricing: wallPanelPricing,
-        topPriceOf: loc.location_type === "side" ? topPanelPriceOf : null,
+        topPriceOf: (r) => topPanelPriceOf(r, loc.location_type),
         panelPriceRegions,
         regionId: selectedRegion?.region_id ?? null,
         panelPricingId: selectedId,
@@ -3405,17 +3421,6 @@ export default function ConfiguratorView({ data: initialData }) {
   const roofStyle3d = resolveStyleKey(selectedStyle);
   const defaultRoofPitch = selectedStyle?.default_roof_pitch ?? 0.25;
 
-  const sidingDirection = useMemo(() => {
-    const opt = sidingOptionsAll.find((o) => o.option_id === sidingOptionId);
-    if (!opt) {
-      // No Siding Panel choice → the style profile's default siding
-      // (defaultSetup.siding, e.g. Commercial "Vertical"); else horizontal.
-      const def = String(getStyleProfile(resolveStyleKey(selectedStyle))?.defaultSetup?.siding ?? "").toLowerCase();
-      return def.includes("vertical") ? "vertical" : "horizontal";
-    }
-    return opt?.name?.toLowerCase().includes("vertical") ? "vertical" : "horizontal";
-  }, [sidingOptionsAll, sidingOptionId, selectedStyle]);
-
   // Roof pitch label ("4/12", "4:12", or "4") → rise/run ratio for the renderer.
   const roofPitchRatio = useMemo(() => {
     const cleaned = String(roofPitch ?? "").trim();
@@ -4178,7 +4183,7 @@ export default function ConfiguratorView({ data: initialData }) {
                   const locOpts = getCustomWallChoices({
                     panelPricing: wallPanelPricing,
                     maxTopFt: maxTopPanelFt(loc),
-                    topPriceOf: loc.location_type === "side" ? topPanelPriceOf : null,
+                    topPriceOf: (r) => topPanelPriceOf(r, loc.location_type),
                     panelTypes,
                     panelPriceRegions,
                     regionId: selectedRegion?.region_id ?? null,
