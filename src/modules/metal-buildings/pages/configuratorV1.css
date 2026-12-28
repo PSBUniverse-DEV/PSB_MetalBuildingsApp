@@ -61,25 +61,6 @@
 .psb-config-panel .psb-config-total {
   color: var(--cfg-brand);
 }
-.psb-config-panel .psb-config-cta.btn {
-  background: var(--cfg-brand);
-  border-color: var(--cfg-brand);
-  color: #fff;
-  border-radius: var(--psb-radius-8);
-  transition: background var(--psb-transition-150) ease, border-color var(--psb-transition-150) ease;
-}
-.psb-config-panel .psb-config-cta.btn:hover,
-.psb-config-panel .psb-config-cta.btn:focus-visible {
-  background: var(--cfg-brand-hover);
-  border-color: var(--cfg-brand-hover);
-  color: #fff;
-}
-.psb-config-panel .psb-config-cta.btn:disabled {
-  background: var(--cfg-faint);
-  border-color: var(--cfg-faint);
-  color: #fff;
-}
-
 /* Segmented tabs for the configurator mode buttons (4 × 2 grid in a track) */
 .psb-tabs {
   display: grid;
@@ -349,29 +330,6 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--cfg-muted);
-}
-.psb-loc-change {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--cfg-text);
-  background: var(--cfg-track);
-  border: 1px solid var(--cfg-border-soft);
-  border-radius: 999px;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-.psb-loc-change:hover {
-  background: var(--cfg-brand-soft);
-  border-color: var(--cfg-brand-ring);
-  color: var(--cfg-brand);
-}
-.psb-loc-change:focus-visible {
-  outline: 2px solid var(--cfg-brand-ring);
-  outline-offset: 1px;
 }
 .psb-loc-main {
   display: flex;
