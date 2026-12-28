@@ -325,6 +325,12 @@ export default function BuildingPreview({
     () => ({ left: straightLeftWall, right: straightRightWall }),
     [straightLeftWall, straightRightWall]
   );
+  // Openings of those outer walls, for cutting the outer legs.
+  const straightLegHoles = useMemo(() => {
+    if (!straight) return null;
+    const holesOf = (lt) => leanToEndWallHoles(lt?.openings?.outer, Math.min(lt?.length_ft || length, length) * SCALE, roofGrid.h);
+    return { left: holesOf(straightLeft), right: holesOf(straightRight) };
+  }, [straight, straightLeft, straightRight, length, roofGrid.h]);
 
   const { w, l, h } = grid;
   // Roof extension (feet, from the configurator's Roof Extension choice).
@@ -801,11 +807,11 @@ export default function BuildingPreview({
         <InstallationSurface footprint={footprint} surface={installationSurface} />
         {grid.monoSlope ? (
           /* Free Standing Lean To — standalone mono-slope shelter */
-          <MonoSlopeBuilding grid={grid} roofStyle={roofStyle} trimColor={trimColor} roofColor={roofColor} wallColor={wallColor} twoToneColor={twoToneColor} walls={panelWalls} sidingDirection={sidingDirection} wallSiding={wallSiding} roofDir={roofDir} roofExtension={roofExtension} />
+          <MonoSlopeBuilding grid={grid} roofStyle={roofStyle} trimColor={trimColor} roofColor={roofColor} wallColor={wallColor} twoToneColor={twoToneColor} walls={panelWalls} sidingDirection={sidingDirection} wallSiding={wallSiding} roofDir={roofDir} roofExtension={roofExtension} openings={openings} selectedOpening={selectedOpening} />
         ) : (
           <>
-            <FrameSystem grid={roofGrid} roofStyle={roofStyle} walls={straight ? straightWalls : frameWalls} openings={straight ? NO_OPENINGS : openings} kneeBraceFt={straight ? 2 : null} />
-            {straight && <StraightRoofInnerFrame grid={grid} pitch={pitch} walls={frameWalls} openings={openings} />}
+            <FrameSystem grid={roofGrid} roofStyle={roofStyle} walls={straight ? straightWalls : frameWalls} openings={straight ? NO_OPENINGS : openings} legHoles={straightLegHoles} kneeBraceFt={straight ? 2 : null} selectedOpening={straight ? null : selectedOpening} />
+            {straight && <StraightRoofInnerFrame grid={grid} pitch={pitch} walls={frameWalls} openings={openings} selectedOpening={selectedOpening} />}
             <RoofSystem grid={roofGrid} roofColor={roofColor} roofStyle={roofStyle} walls={straight ? straightWalls : walls} roofDir={roofDir} />
             <WallPanels grid={grid} walls={cladWalls} ribEnds={ribEnds} wallColor={wallColor} twoToneColor={twoToneColor} sidingDirection={sidingDirection} wallSiding={wallSiding} verticalSiding={isStepDown} openings={openings} />
             <TrimSystem grid={roofGrid} roofStyle={roofStyle} trimColor={trimColor} />
@@ -1054,7 +1060,7 @@ function ViewCaptureBridge({ onCaptureReady, captureRef = null, grid, maxDim, bo
           camera.position.copy(fitPosition(view.dir));
           camera.lookAt(lookTarget);
           camera.updateProjectionMatrix();
-          gl.render(scene, camera);
+          renderWithoutLegMarker(gl, scene, camera);
           captured.push({ caption: view.caption, image: gl.domElement.toDataURL("image/png") });
         }
       } finally {
@@ -1412,7 +1418,8 @@ function InstallationSurface({ footprint, surface = "Concrete" }) {
 
 // ─── STEEL TUBE (reusable structural member — square cross-section) ──
 
-function SteelTube({ start, end, size = MAIN_TUBE, color = STEEL_COLOR }) {
+// marker: flat red, seen through walls and roof (see LegHitMarker).
+function SteelTube({ start, end, size = MAIN_TUBE, color = STEEL_COLOR, marker = false }) {
   const [sx, sy, sz] = start;
   const [ex, ey, ez] = end;
   const dx = ex - sx, dy = ey - sy, dz = ez - sz;
@@ -1427,9 +1434,11 @@ function SteelTube({ start, end, size = MAIN_TUBE, color = STEEL_COLOR }) {
   }, [dx, dy, dz]);
 
   return (
-    <mesh position={[mx, my, mz]} rotation={rotation} castShadow>
+    <mesh position={[mx, my, mz]} rotation={rotation} castShadow={!marker} renderOrder={marker ? 25 : 0}>
       <boxGeometry args={[size, len, size]} />
-      <meshStandardMaterial color={color} roughness={0.4} metalness={0.6} />
+      {marker
+        ? <meshBasicMaterial color="#e01b1b" transparent opacity={0.65} depthTest={false} depthWrite={false} toneMapped={false} />
+        : <meshStandardMaterial color={color} roughness={0.4} metalness={0.6} />}
     </mesh>
   );
 }
@@ -1521,42 +1530,89 @@ function SteelFlatBar({ start, end, width, thickness, normal, color = STEEL_COLO
 
 const NO_OPENINGS = {};
 
-// ─── STRAIGHT ROOF BARN — inner posts ──────────────────────
-// FrameSystem draws the outer posts and rafters of the wide roof. This adds the
-// two post rows at the center section's sides: posts up to the rafters, a brace
-// toward the ridge, and a base rail unless a full wall covers it.
-function StraightRoofInnerFrame({ grid, pitch, walls = {}, openings = {} }) {
-  const { l, h, halfW, bayPositions } = grid;
-  const run = Math.min(2 * SCALE, h * 0.4, halfW * 0.4); // brace: 2 ft down, 2 ft in
+// ─── LEG HIT MARKER ────────────────────────────────────────
+// While a side-wall opening is selected (moving it selects it) and it meets a
+// leg, that frame's legs and corner braces show in red through the walls.
+// `members` = the frame's members after the leg cuts; `gone` marks a leg that
+// was cut away completely, which is then marked at its full height.
+const LEG_HIT_NAME = "leg-hit-marker";
+
+function LegHitMarker({ members, grid, openings, selectedOpening }) {
+  const wall = selectedOpening?.wall;
+  if (wall !== "left" && wall !== "right") return null;
+  const { l, h, hLow, halfW } = grid;
+  const eaveOf = (x) => (x < 0 ? h : hLow); // same height on both sides unless single-slope
+  const side = wall === "left" ? -1 : 1;
+  const hole = openingHoles(openings[wall], l, eaveOf(side)).find((o) => o.srcIdx === selectedOpening.idx);
+  if (!hole) return null;
+
+  const inFrame = ({ s, e, miter, f }) => !miter && !f && Math.abs(s[2] - e[2]) < 1e-6 && Math.abs(s[2]) < l / 2 - 0.01;
+  // The wall line, in to the inner rail of a lattice column.
+  const onWall = (x) => Math.abs(x) >= halfW - MAIN_TUBE * 1.8 - 1e-3;
+  const isLeg = (mem) => inFrame(mem) && mem.s[0] * mem.e[0] > 0 && onWall(mem.s[0]) && onWall(mem.e[0])
+    && Math.max(mem.s[1], mem.e[1]) <= eaveOf(mem.s[0]) + 1e-3;
+  const isBrace = (mem) => inFrame(mem) && mem.t === SECONDARY_TUBE && Math.abs(mem.s[0]) >= halfW - 1e-3
+    && mem.s[1] < eaveOf(mem.s[0]) - 1e-3;
+
+  const nearLegs = members.filter((mem) => isLeg(mem) && mem.s[0] * side > 0);
+  const hitZs = new Set(nearLegs.filter((mem) => legGaps([hole], mem.s[2], mem.t).length > 0).map((mem) => mem.s[2]));
+  if (hitZs.size === 0) return null;
+  const standingZs = new Set(nearLegs.filter((mem) => !mem.gone).map((mem) => mem.s[2]));
+  const hit = members.filter((mem) => hitZs.has(mem.s[2]) && (isLeg(mem) || isBrace(mem))
+    && (!mem.gone || (mem.s[0] * side > 0 && !standingZs.has(mem.s[2]))));
   return (
-    <group>
-      {["left", "right"].map((side) => {
-        const x = side === "left" ? -halfW : halfW;
-        const spans = openingAxisSpans(openings[side], l, MAIN_TUBE / 2 + 0.12);
-        const openFoot = !walls[side] || parsePanelBand(walls[side]) != null;
-        return (
-          <group key={side}>
-            {bayPositions.map((bay, i) => {
-              const isEnd = i === 0 || i === bayPositions.length - 1;
-              const z = isEnd ? bay : adjustLegAxis(bay, spans);
-              return (
-                <group key={bay}>
-                  <SteelTube start={[x, 0, z]} end={[x, h, z]} size={MAIN_TUBE} />
-                  <SteelTube start={[x, h - run, z]} end={[x - Math.sign(x) * run, h + run * pitch, z]} size={SECONDARY_TUBE} />
-                </group>
-              );
-            })}
-            {openFoot && (
-              <SteelTube start={[x, MAIN_TUBE / 2, -l / 2]} end={[x, MAIN_TUBE / 2, l / 2]} size={MAIN_TUBE} />
-            )}
-          </group>
-        );
-      })}
+    <group name={LEG_HIT_NAME}>
+      {hit.map((mem, i) => (
+        <SteelTube key={i} start={mem.s} end={mem.e} size={mem.t * 1.1} marker />
+      ))}
     </group>
   );
 }
 
-function FrameSystem({ grid, roofStyle, walls = {}, openings = {}, kneeBraceFt = null }) {
+// Render one frame for a picture (PDF, order form, saved image) without the
+// red leg marker.
+function renderWithoutLegMarker(gl, scene, camera) {
+  const marker = scene.getObjectByName(LEG_HIT_NAME);
+  if (marker) marker.visible = false;
+  gl.render(scene, camera);
+  if (marker) marker.visible = true;
+}
+
+// ─── STRAIGHT ROOF BARN — inner posts ──────────────────────
+// FrameSystem draws the outer posts and rafters of the wide roof. This adds the
+// two post rows at the center section's sides: posts up to the rafters, a brace
+// toward the ridge, and a base rail unless a full wall covers it.
+function StraightRoofInnerFrame({ grid, pitch, walls = {}, openings = {}, selectedOpening = null }) {
+  const { l, h, halfW, bayPositions } = grid;
+  const run = Math.min(2 * SCALE, h * 0.4, halfW * 0.4); // brace: 2 ft down, 2 ft in
+  const members = ["left", "right"].flatMap((side) => {
+    const x = side === "left" ? -halfW : halfW;
+    const holes = openingHoles(openings[side], l, h);
+    const openFoot = !walls[side] || parsePanelBand(walls[side]) != null;
+    const m = bayPositions.flatMap((z, i) => {
+      const isEnd = i === 0 || i === bayPositions.length - 1;
+      const gaps = isEnd ? [] : legGaps(holes, z, MAIN_TUBE);
+      const parts = cutLeg([x, 0, z], [x, h, z], gaps).map(([s, e]) => ({ s, e, t: MAIN_TUBE }));
+      if (parts.length === 0) parts.push({ s: [x, 0, z], e: [x, h, z], t: MAIN_TUBE, gone: true });
+      if (!isInLegGap(h - run, gaps)) {
+        parts.push({ s: [x, h - run, z], e: [x - Math.sign(x) * run, h + run * pitch, z], t: SECONDARY_TUBE });
+      }
+      return parts;
+    });
+    if (openFoot) m.push({ s: [x, MAIN_TUBE / 2, -l / 2], e: [x, MAIN_TUBE / 2, l / 2], t: MAIN_TUBE });
+    return m;
+  });
+  return (
+    <group>
+      {members.map((mem, i) => (mem.gone ? null : <SteelTube key={i} start={mem.s} end={mem.e} size={mem.t} />))}
+      <LegHitMarker members={members} grid={grid} openings={openings} selectedOpening={selectedOpening} />
+    </group>
+  );
+}
+
+// legHoles: { left, right } opening rects that cut the legs, used instead of
+// `openings` when the outer walls belong to lean-tos (Straight Roof Barn).
+function FrameSystem({ grid, roofStyle, walls = {}, openings = NO_OPENINGS, legHoles = null, kneeBraceFt = null, selectedOpening = null }) {
   const { l, h, halfW, roofPeak, bayPositions, slopeDirX, slopeDirY } = grid;
   const preset = getPreset(roofStyle);
 
@@ -1577,8 +1633,7 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {}, kneeBraceFt =
     const zF = -l / 2, zB = l / 2;
     // One-piece mitered roof beam / chord across the span (eave → peak →
     // eave), drawn with GableRakeTrim — two square tubes meeting at the ridge
-    // left a V gap. s/e stay at the frame's z so the opening leg-adjust loop
-    // below still shifts it with its frame.
+    // left a V gap. s/e hold the frame's z.
     const miterMember = (halfX, eaveY, ridgeY, z, size) => ({
       s: [-halfX, eaveY, z], e: [halfX, eaveY, z], t: size,
       miter: { halfX, eaveY, ridgeY, size },
@@ -1816,34 +1871,34 @@ function FrameSystem({ grid, roofStyle, walls = {}, openings = {}, kneeBraceFt =
       }
     }
 
-    // Legs adjust around side-wall openings: an interior frame whose z lands in
-    // an opening span hugs the span edge instead of crossing the opening
-    // (reference behavior). Longitudinal members and the end frames (z = ±l/2,
-    // which frame the end walls) stay in place.
-    const legSpans = [
-      ...openingAxisSpans(openings.left, l, MAIN_TUBE / 2 + 0.12),
-      ...openingAxisSpans(openings.right, l, MAIN_TUBE / 2 + 0.12),
-    ];
-    if (legSpans.length > 0) {
-      for (let i = 0; i < m.length; i++) {
-        const mem = m[i];
-        const s = mem.s;
-        const e = mem.e;
-        if (Math.abs(s[2] - e[2]) > 1e-6) continue;      // longitudinal member
-        if (Math.abs(s[2]) >= l / 2 - 0.01) continue;    // end frames stay
-        const z2 = adjustLegAxis(s[2], legSpans);
-        if (z2 !== s[2]) {
-          m[i] = { ...mem, s: [s[0], s[1], z2], e: [e[0], e[1], z2] };
-        }
+    // Legs are cut at side-wall openings (see legGaps); the frame stays in
+    // place. Longitudinal members and the end frames (z = ±l/2) are not cut.
+    const leftHoles = legHoles ? legHoles.left : openingHoles(openings.left, l, h);
+    const rightHoles = legHoles ? legHoles.right : openingHoles(openings.right, l, h);
+    // Lattice columns reach from the wall line in to their inner rail.
+    const legInner = preset.hasLatticeColumns ? halfW - MAIN_TUBE * 1.8 : halfW;
+    return m.flatMap((mem) => {
+      const { s, e } = mem;
+      if (mem.miter || mem.f || Math.abs(s[2] - e[2]) > 1e-6 || Math.abs(s[2]) >= l / 2 - 0.01) return [mem];
+      const gaps = legGaps(s[0] < 0 ? leftHoles : rightHoles, s[2], mem.t);
+      if (gaps.length === 0) return [mem];
+      const isLeg = s[0] * e[0] > 0 && Math.min(Math.abs(s[0]), Math.abs(e[0])) >= legInner - 1e-3
+        && Math.max(s[1], e[1]) <= h + 1e-3;
+      if (isLeg) {
+        const parts = cutLeg(s, e, gaps);
+        return parts.length > 0 ? parts.map(([a, b]) => ({ ...mem, s: a, e: b })) : [{ ...mem, gone: true }];
       }
-    }
-    return m;
-  }, [l, h, halfW, roofPeak, slopeDirX, slopeDirY, preset, bayPositions, hasLeft, hasRight, hasFront, hasBack, hasAnyWall, isFullyEnclosed, leftTopOnly, rightTopOnly, openings, kneeBraceFt]);
+      // A corner brace goes when the part of the leg it sits on is cut away.
+      const isBrace = !preset.hasLatticeColumns && Math.abs(s[0]) >= halfW - 1e-3 && s[1] < h;
+      return isBrace && isInLegGap(s[1], gaps) ? [] : [mem];
+    });
+  }, [l, h, halfW, roofPeak, slopeDirX, slopeDirY, preset, bayPositions, hasLeft, hasRight, hasFront, hasBack, hasAnyWall, isFullyEnclosed, leftTopOnly, rightTopOnly, openings, legHoles, kneeBraceFt]);
 
   return (
     <group>
+      <LegHitMarker members={members} grid={grid} openings={openings} selectedOpening={selectedOpening} />
       {members.map((mem, i) =>
-        mem.miter ? (
+        mem.gone ? null : mem.miter ? (
           <GableRakeTrim key={`f${i}`} {...mem.miter} z={mem.s[2]} color={STEEL_COLOR} />
         ) : mem.f ? (
           <SteelFlatBar key={`f${i}`} start={mem.s} end={mem.e} width={mem.f.w} thickness={mem.f.t} normal={mem.f.n} />
@@ -3069,7 +3124,7 @@ function StorageOpenings({ wallKey, items = [], wallLen, wallH, wallColor = null
 // Known limit (documented): attached lean-tos assume a peaked host — this
 // style simply won't offer them (no lean-to compat rows needed).
 
-function MonoSlopeBuilding({ grid, roofStyle, roofColor, wallColor, twoToneColor, trimColor = TRIM_COLOR, walls = {}, sidingDirection = "vertical", wallSiding = {}, roofDir = "vertical", roofExtension = 0 }) {
+function MonoSlopeBuilding({ grid, roofStyle, roofColor, wallColor, twoToneColor, trimColor = TRIM_COLOR, walls = {}, sidingDirection = "vertical", wallSiding = {}, roofDir = "vertical", roofExtension = 0, openings = NO_OPENINGS, selectedOpening = null }) {
   const { w, l, h, hLow, halfW, bayPositions, ovEX, ovEY, slopeDirX, slopeDirY, roofPeak } = grid;
   const preset = getPreset(roofStyle);
   const color = roofColor || "#cc0000";
@@ -3210,8 +3265,22 @@ function MonoSlopeBuilding({ grid, roofStyle, roofColor, wallColor, twoToneColor
         m.push({ s: [px, py, zF], e: [px, py, zB + roofExt], f: { w: STRAP_W, t: STRAP_T, n: [nX, nY, 0] } });
       }
     }
-    return m;
-  }, [w, h, hLow, halfW, drop, bayPositions, preset, strapsVisible, nX, nY, hasLeft, hasRight, zF, zB, PURLIN_SIT, roofExt, loafingSpec, zPart, openPostZs, roomAtBack]);
+    // Legs are cut at side-wall openings (see legGaps); end frames are not.
+    const leftHoles = openingHoles(openings.left, l, h);
+    const rightHoles = openingHoles(openings.right, l, hLow);
+    return m.flatMap((mem) => {
+      const { s, e } = mem;
+      if (mem.f || Math.abs(s[2] - e[2]) > 1e-6 || Math.abs(s[2]) >= l / 2 - 0.01) return [mem];
+      const gaps = legGaps(s[0] < 0 ? leftHoles : rightHoles, s[2], mem.t);
+      if (gaps.length === 0 || Math.abs(s[0]) < halfW - 1e-3) return [mem];
+      if (Math.abs(s[0] - e[0]) < 1e-6) {
+        const parts = cutLeg(s, e, gaps);
+        return parts.length > 0 ? parts.map(([a, b]) => ({ ...mem, s: a, e: b })) : [{ ...mem, gone: true }];
+      }
+      // A corner brace goes when the part of the leg it sits on is cut away.
+      return s[1] < (s[0] < 0 ? h : hLow) && isInLegGap(s[1], gaps) ? [] : [mem];
+    });
+  }, [w, l, h, hLow, halfW, drop, bayPositions, preset, strapsVisible, nX, nY, hasLeft, hasRight, zF, zB, PURLIN_SIT, roofExt, loafingSpec, zPart, openPostZs, roomAtBack, openings]);
 
   // ─── WALL STATE ─────────────────────────────────────
   const wallType = (wall) => {
@@ -3333,8 +3402,9 @@ function MonoSlopeBuilding({ grid, roofStyle, roofColor, wallColor, twoToneColor
   return (
     <group>
       {/* Frame — posts, rafter, knee braces, eave struts, base rails, purlins */}
+      <LegHitMarker members={members} grid={grid} openings={openings} selectedOpening={selectedOpening} />
       {members.map((mem, i) =>
-        mem.f ? (
+        mem.gone ? null : mem.f ? (
           <SteelFlatBar key={`f${i}`} start={mem.s} end={mem.e} width={mem.f.w} thickness={mem.f.t} normal={mem.f.n} />
         ) : (
           <SteelTube key={`f${i}`} start={mem.s} end={mem.e} size={mem.t} />
@@ -3566,28 +3636,34 @@ const MAIN_TUBE_SKIN = MAIN_TUBE * 0.6 + 0.005;
 const Y_MOVABLE_TYPES = new Set(["window", "vent"]);
 const isYmovable = (type) => Y_MOVABLE_TYPES.has(type);
 
-// ─── STRUCTURAL LEG ADJUSTMENT ─────────────────────────────
-// Scene-unit axis spans covered by a wall's openings (auto layout matches the
-// WallOpenings / LeanToOpenings spacing; user-dragged items use posFt).
-function openingAxisSpans(items, wallLenScene, margin = 0) {
-  const parsed = (items || []).map((it) => ({ it, p: parseOpening(it) })).filter((x) => x.p);
-  if (parsed.length === 0) return [];
-  const spacing = wallLenScene / (parsed.length + 1);
-  return parsed.map(({ it, p }, idx) => {
-    const c = it.posFt != null ? Number(it.posFt) * SCALE : spacing * (idx + 1) - wallLenScene / 2;
-    const half = (p.wFt * SCALE) / 2 + margin;
-    return [c - half, c + half];
-  });
+// ─── LEGS AT WALL OPENINGS ─────────────────────────────────
+// Legs keep their place. A leg that meets a door, window, frameout or vent is
+// cut there: it stops at the top of the opening and, under a window or vent,
+// carries on from the bottom of the opening to the floor.
+
+// Height ranges [y0, y1] cut out of a leg at `axis` (its position along the
+// wall). `holes` = the wall's opening rects (openingHoles / leanToEndWallHoles).
+function legGaps(holes, axis, tube) {
+  return (holes ?? [])
+    .filter((o) => Math.abs(axis - o.cx) < o.w / 2 + tube / 2 - 0.01)
+    .map((o) => [o.y0, o.y1]);
 }
 
-// Legs "adjust" around openings: a leg that would cross an opening hugs the
-// nearest opening edge instead of running through it (reference behavior).
-function adjustLegAxis(v, spans) {
-  let out = v;
-  for (const [lo, hi] of spans) {
-    if (out > lo && out < hi) out = out <= (lo + hi) / 2 ? lo : hi;
+// True when height y falls inside a cut.
+const isInLegGap = (y, gaps) => gaps.some(([y0, y1]) => y >= y0 && y < y1);
+
+// The [start, end] pieces of a straight member that are left after the cuts.
+function cutLeg(start, end, gaps) {
+  const dy = end[1] - start[1];
+  if (Math.abs(dy) < 1e-6) return isInLegGap(start[1], gaps) ? [] : [[start, end]];
+  const at = (y) => start.map((v, i) => v + (end[i] - v) * ((y - start[1]) / dy));
+  let parts = [[Math.min(start[1], end[1]), Math.max(start[1], end[1])]];
+  for (const [y0, y1] of gaps) {
+    parts = parts
+      .flatMap(([a, b]) => [[a, Math.min(b, y0)], [Math.max(a, y1), b]])
+      .filter(([a, b]) => b - a > 0.03);
   }
-  return out;
+  return parts.map(([a, b]) => [at(a), at(b)]);
 }
 
 // ─── WALL OPENING CUTOUTS ─────────────────────────────────
@@ -3671,9 +3747,9 @@ function makeHoledWallShape(outline, holes = [], uvProfile = null) {
 // frameouts; doors sit at 0). mirrorX flips cx for walls whose local +x maps
 // to world -z (the rotated side-wall panels).
 function openingHoles(items, wallLenScene, yMax, mirrorX = false) {
-  const parsed = (items || []).map((it) => ({ it, p: parseOpening(it) })).filter((x) => x.p);
+  const parsed = (items || []).map((it, srcIdx) => ({ it, srcIdx, p: parseOpening(it) })).filter((x) => x.p);
   const spacing = wallLenScene / (parsed.length + 1);
-  return parsed.map(({ it, p }, idx) => {
+  return parsed.map(({ it, srcIdx, p }, idx) => {
     const off = it.posFt != null ? Number(it.posFt) * SCALE : spacing * (idx + 1) - wallLenScene / 2;
     const w = Math.min(p.wFt * SCALE, wallLenScene - 0.05);
     const h = Math.min(p.hFt * SCALE, yMax - 0.02);
@@ -3682,7 +3758,7 @@ function openingHoles(items, wallLenScene, yMax, mirrorX = false) {
       : 0;
     // 45° roll-ups keep their top corners as wall (same size as RollupDoor's corners).
     const chamfer = /45/.test(String(rollupCornersOf(it) ?? "")) ? Math.min(w * 0.1, h * 0.2) : 0;
-    return { cx: mirrorX ? -off : off, w, y0: sill, y1: sill + h, chamfer };
+    return { cx: mirrorX ? -off : off, w, y0: sill, y1: sill + h, chamfer, srcIdx };
   });
 }
 
@@ -4206,30 +4282,27 @@ function LeanToSystem({ grid, straightEaveFt = null, leanto, hostWall = null, ro
   // eave tube's vertical half-width below the sheet as well.
   const EAVE_BEAM_SIT = Math.max(RAFTER_SIT, (LEANTO_TUBE / 2 + 0.01) / Math.max(nUp, 0.1));
 
-  // Posts along outer edge at bay spacing. Legs "adjust" around openings on the
-  // outer wall: a leg that would cross an opening hugs the opening's edge
-  // instead (rafters follow their post positions).
+  // Posts along outer edge at bay spacing (rafters follow the same positions).
   const postPositions = useMemo(() => {
-    const base = (() => {
-      if (isSide) {
-        // Side lean-to: use bay positions that fall within the lean-to length
-        if (ltLen >= l) return bayPositions;
-        return bayPositions.filter((z) => z >= -halfLtLen && z <= halfLtLen);
-      }
-      // End lean-to: posts evenly spaced along lean-to length, centered on building
-      const eMin = -ltLen / 2;
-      const baySpacing = BAY_SPACING_FT * SCALE;
-      const count = Math.max(1, Math.round(ltLen / baySpacing));
-      const step = ltLen / count;
-      const posts = [];
-      for (let i = 0; i <= count; i++) posts.push(eMin + step * i);
-      return posts;
-    })();
-    // Outer-wall openings share the posts' centered axis space.
-    const spans = openingAxisSpans(ltOpenings.outer, ltLen, LEANTO_TUBE / 2 + 0.1);
-    if (spans.length === 0) return base;
-    return base.map((v) => adjustLegAxis(v, spans));
-  }, [isSide, bayPositions, ltLen, halfLtLen, l, ltOpenings]);
+    if (isSide) {
+      // Side lean-to: use bay positions that fall within the lean-to length
+      if (ltLen >= l) return bayPositions;
+      return bayPositions.filter((z) => z >= -halfLtLen && z <= halfLtLen);
+    }
+    // End lean-to: posts evenly spaced along lean-to length, centered on building
+    const eMin = -ltLen / 2;
+    const baySpacing = BAY_SPACING_FT * SCALE;
+    const count = Math.max(1, Math.round(ltLen / baySpacing));
+    const step = ltLen / count;
+    const posts = [];
+    for (let i = 0; i <= count; i++) posts.push(eMin + step * i);
+    return posts;
+  }, [isSide, bayPositions, ltLen, halfLtLen, l]);
+  // Outer-wall openings (same sizes as LeanToOpenings) that cut the posts.
+  const outerHoles = useMemo(
+    () => leanToEndWallHoles(ltOpenings.outer, ltLen, ltH),
+    [ltOpenings.outer, ltLen, ltH]
+  );
 
   // Wall texture for enclosed lean-to — same siding direction as the center
   // section (horizontal ribs, or the vertical groove texture).
@@ -4399,7 +4472,12 @@ function LeanToSystem({ grid, straightEaveFt = null, leanto, hostWall = null, ro
             start = [p, 0, outerZ];
             end = [p, ltH, outerZ];
           }
-          return <SteelTube key={`ltp${i}`} start={start} end={end} size={LEANTO_TUBE} />;
+          // Cut at an opening; the two end posts stay whole.
+          const isEnd = i === 0 || i === postPositions.length - 1;
+          const gaps = isEnd ? [] : legGaps(outerHoles, p, LEANTO_TUBE);
+          return cutLeg(start, end, gaps).map(([a, b], pi) => (
+            <SteelTube key={`ltp${i}-${pi}`} start={a} end={b} size={LEANTO_TUBE} />
+          ));
         });
       })()}
 
@@ -5405,7 +5483,7 @@ function ViewerControlBridge({ apiRef, planApiRef, onNavSnapshot, maxDim, grid, 
         applyView({ position, target });
       },
       capture: () => {
-        gl.render(scene, camera);
+        renderWithoutLegMarker(gl, scene, camera);
         return gl.domElement.toDataURL("image/png");
       },
     };

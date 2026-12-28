@@ -2780,7 +2780,7 @@ export default function ConfiguratorView({ data: initialData }) {
     wallPanelPrices,
     storageWallPrices,
     storageDepthFt: storageConfig?.depthFt ?? null,
-    sidingStyle: DEFAULT_SIDING_STYLE,
+    sidingStyle: sidingDirection === "vertical" ? "Vertical" : "Horizontal",
     jTrimSelection,
     colorGroups,
     colorOptions,
@@ -2833,7 +2833,7 @@ export default function ConfiguratorView({ data: initialData }) {
     panelUpgradeScope: showPanelUpgradeScope ? panelUpgradeScope : null,
     // Insulation areas (no price) — listed under the Insulation Material row.
     insulationAreaRows,
-  }), [selectedStyle, width, length, height, legHeightPrice, basePrice, roofStyleBasePrice, wallSelections, panelFeature, panelLocations, panelOptions, customWallRows, leantoCustomWalls, panelTypes, wallMode, wallPanelPrices, storageWallPrices, jTrimSelection, colorGroups, colorOptions, colorSelections, addOnItems, features, doorWindowSelections, storageOpenings, storageConfig, doorWindowItems, leantos, leantoBasePrices, leantoStyles, leantoUiOptions, leantoRoofPrices, leantoPitchPrices, leantoConnectionFees, leantoWrap, leantoWrapFees, selectedStyleId, selectedRegion, zipCode, zipCity, zipStateCode, subtotal, grandTotal, regionAdjustment, effectiveTaxRate, computedDepositAmount, computedDealerDiscount, customAdjustmentCalc, roofing, roofOverhang, roofOverhangUpcharge, roofPitch, roofPitchUpcharge, effectiveGutterPricing, rainGuttersSelection, guttersSelection, uiDownspoutCount, walls3d, snowLoadUpcharge, snowLoadRate, snowLoad, showPanelUpgradeScope, panelUpgradeScope, insulationAreaRows, isFreeStandingLeanto, effFrontHeight, loafingLowEave, rollupDoorColor, easyOpenerPrice, rollupSealPriceOf]);
+  }), [selectedStyle, width, length, height, legHeightPrice, basePrice, roofStyleBasePrice, wallSelections, panelFeature, panelLocations, panelOptions, customWallRows, leantoCustomWalls, panelTypes, wallMode, wallPanelPrices, storageWallPrices, sidingDirection, jTrimSelection, colorGroups, colorOptions, colorSelections, addOnItems, features, doorWindowSelections, storageOpenings, storageConfig, doorWindowItems, leantos, leantoBasePrices, leantoStyles, leantoUiOptions, leantoRoofPrices, leantoPitchPrices, leantoConnectionFees, leantoWrap, leantoWrapFees, selectedStyleId, selectedRegion, zipCode, zipCity, zipStateCode, subtotal, grandTotal, regionAdjustment, effectiveTaxRate, computedDepositAmount, computedDealerDiscount, customAdjustmentCalc, roofing, roofOverhang, roofOverhangUpcharge, roofPitch, roofPitchUpcharge, effectiveGutterPricing, rainGuttersSelection, guttersSelection, uiDownspoutCount, walls3d, snowLoadUpcharge, snowLoadRate, snowLoad, showPanelUpgradeScope, panelUpgradeScope, insulationAreaRows, isFreeStandingLeanto, effFrontHeight, loafingLowEave, rollupDoorColor, easyOpenerPrice, rollupSealPriceOf]);
 
   // ─── WALL PANEL INIT ─────────────────────────────────────
   const [wallSelectionsInited, setWallSelectionsInited] = useState(false);
@@ -3099,20 +3099,17 @@ export default function ConfiguratorView({ data: initialData }) {
     updateAddOn(sidingFeature.feature_id, { featureId: sidingFeature.feature_id, featureName: sidingFeature.name, description: opt.name, price: Number(opt.price) });
   }, [sidingFeature, sidingOptionsAll, updateAddOn]);
 
-  // ─── SIDE WALL SIDING PANELS (Materials, top) ─────────────
-  // Shown only when a center wall is Enclosed. Commercial offers Vertical
+  // ─── SIDE WALL SIDING PANELS (Sides & Ends) ───────────
+  // Shown for every wall style except Open. Commercial offers Vertical
   // only; every other style lists Horizontal first and defaults to it.
-  const anyWallEnclosed = useMemo(
-    () => Object.values(walls3d ?? {}).some((v) => v === true || v === "enclosed"),
-    [walls3d]
-  );
+  const showSidingPanels = !!wallMode && wallMode !== "open";
   const sidingChoices = useMemo(() => {
     const isVert = (o) => String(o.name ?? "").toLowerCase().includes("vertical");
     if (isCommercialStyle) return sidingOptionsAll.filter(isVert);
     return [...sidingOptionsAll].sort((a, b) => Number(isVert(a)) - Number(isVert(b)));
   }, [sidingOptionsAll, isCommercialStyle]);
   useEffect(() => {
-    if (!anyWallEnclosed) {
+    if (!showSidingPanels) {
       // Hidden → no siding charge.
       if (sidingOptionId != null) changeSidingOption(null);
       return;
@@ -3121,7 +3118,7 @@ export default function ConfiguratorView({ data: initialData }) {
     const want = isCommercialStyle ? "vertical" : "horizontal";
     const def = sidingChoices.find((o) => String(o.name ?? "").toLowerCase().includes(want)) ?? sidingChoices[0];
     if (def) changeSidingOption(def.option_id);
-  }, [anyWallEnclosed, sidingChoices, sidingOptionId, isCommercialStyle, changeSidingOption]);
+  }, [showSidingPanels, sidingChoices, sidingOptionId, isCommercialStyle, changeSidingOption]);
 
   // ─── DOOR/WINDOW ADD/REMOVE (section-aware + constraints) ──
   // 3D drag/selection plumbing: posFt = feet from the wall's center along the
@@ -4240,6 +4237,30 @@ export default function ConfiguratorView({ data: initialData }) {
               </div>
             </>)}
 
+            {/* Side Wall Siding Panels — every wall style except Open (Commercial: Vertical only) */}
+            {showSidingPanels && sidingChoices.length > 0 && (<>
+              <SectionDivider />
+              <div className="mb-3">
+                <div className="fw-semibold mb-1">
+                  Side Wall Siding Panels:{" "}
+                  <span className="text-muted fw-normal">{sidingChoices.find((o) => o.option_id === sidingOptionId)?.name ?? ""}</span>
+                </div>
+                <div className="d-flex flex-column gap-1">
+                  {sidingChoices.map((o) => {
+                    const id = `siding-panel-${o.option_id}`;
+                    return (
+                      <div key={o.option_id} className="form-check d-flex align-items-center">
+                        <input className="form-check-input" type="radio" name="siding-panel" id={id}
+                          checked={sidingOptionId === o.option_id} onChange={() => changeSidingOption(o.option_id)}
+                          style={{ width: "1.25rem", height: "1.25rem", marginRight: "0.5rem", marginTop: 0, flexShrink: 0 }} />
+                        <label className="form-check-label" htmlFor={id}>{o.name}</label>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>)}
+
             <SectionDivider />
             {/* Storage — center storage (UI only, not wired to pricing/3D yet) */}
             {!storageAdded ? (
@@ -4922,29 +4943,6 @@ export default function ConfiguratorView({ data: initialData }) {
         {/* ─── TAB: MATERIALS (Add-Ons) ────────── */}
         {rightPanelMode === "materials" && (
           <div className="p-3">
-            {/* Side Wall Siding Panels — only when a wall is Enclosed (Commercial: Vertical only) */}
-            {anyWallEnclosed && sidingChoices.length > 0 && (<>
-              <div className="mb-3">
-                <div className="fw-semibold mb-1">
-                  Side Wall Siding Panels:{" "}
-                  <span className="text-muted fw-normal">{sidingChoices.find((o) => o.option_id === sidingOptionId)?.name ?? ""}</span>
-                </div>
-                <div className="d-flex flex-column gap-1">
-                  {sidingChoices.map((o) => {
-                    const id = `siding-panel-${o.option_id}`;
-                    return (
-                      <div key={o.option_id} className="form-check d-flex align-items-center">
-                        <input className="form-check-input" type="radio" name="siding-panel" id={id}
-                          checked={sidingOptionId === o.option_id} onChange={() => changeSidingOption(o.option_id)}
-                          style={{ width: "1.25rem", height: "1.25rem", marginRight: "0.5rem", marginTop: 0, flexShrink: 0 }} />
-                        <label className="form-check-label" htmlFor={id}>{o.name}</label>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-              {materialSectionFeatures.length > 0 && <SectionDivider />}
-            </>)}
             {materialSectionFeatures.length === 0 && <p className="text-muted small">No add-on features available for this style.</p>}
             {materialSectionFeatures.map((feat, idx) => (
               <div key={feat.feature_id}>
