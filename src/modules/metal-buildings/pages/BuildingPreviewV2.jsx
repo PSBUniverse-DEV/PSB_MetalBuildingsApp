@@ -13,6 +13,7 @@ import { WalkInDoor, PrehungExteriorDoor, PrehungLightDoor, SteelDoor, RollupDoo
 import { getStyleProfile } from "../data/styleProfiles";
 import { parseOpening, doorSwingOf, rollupCornersOf } from "../data/openings";
 import FloorPlanSvg, { isEnclosedWall } from "../components/FloorPlanSvg";
+import BuildingLoadingOverlay from "../components/BuildingLoadingOverlay";
 import { buildLegendEntries, ORDER_FORM_COMPANY } from "../components/orderForm.utils";
 import { Modal, Button } from "@/shared/components/ui";
 import "../components/orderForm.css"; // legend styles shared with the printed floor plan
@@ -281,6 +282,9 @@ export default function BuildingPreview({
   onMoveOpening = null, onSelectOpening = null, onDeleteOpening = null, selectedOpening: pickedOpening = null,
   // Doors & Windows wall picking: { section, wall } descriptors.
   onWallSelect = null, selectedWall = null,
+  // Selected building style id — a new style shows the loading screen even
+  // when its size and roof match the previous one.
+  buildingKey = null,
 }) {
   const pitch = roofPitch != null ? roofPitch : defaultRoofPitch;
   // Roof groove direction — only "horizontal" flips the ribs; anything else
@@ -431,6 +435,20 @@ export default function BuildingPreview({
     sizeY: grid.monoSlope ? h : h + (grid.roofPeak || 0),
     sizeZ: footprint.maxZ - footprint.minZ,
   }), [footprint, grid.monoSlope, grid.roofPeak, h]);
+  // Loading screen: on whenever the style or overall size differs from the one
+  // last reported ready by ViewerControlBridge (drawn, camera fitted).
+  const sceneKey = [
+    buildingKey, roofStyle, width, length, height, frontHeightFt,
+    ...[fitBox.sizeX, fitBox.sizeY, fitBox.sizeZ, viewCenter.x, viewCenter.z].map((v) => Number(v).toFixed(2)),
+  ].join("|");
+  const [readyKey, setReadyKey] = useState(null);
+  const sceneLoading = readyKey !== sceneKey;
+  // Never leave the loading screen up if the 3D view cannot report back.
+  useEffect(() => {
+    if (!sceneLoading) return undefined;
+    const t = window.setTimeout(() => setReadyKey(sceneKey), 8000);
+    return () => window.clearTimeout(t);
+  }, [sceneLoading, sceneKey]);
   // Order Form captures: the whole building's WORLD box (mirrored on X like
   // the scene) — footprint incl. lean-tos / roof extensions, up to the peak.
   const captureBounds = useMemo(() => {
@@ -761,7 +779,8 @@ export default function BuildingPreview({
 
   return (
     <div style={{ width: "100%", height: "100%", minHeight: 400, background: "var(--psb-bg)", position: "relative" }}>
-      <Canvas camera={{ position: defaultCamPos, fov: 50, near: 0.25, far: 1000 }} shadows gl={{ preserveDrawingBuffer: true }} onPointerMissed={handleCanvasMissed}>
+      <Canvas camera={{ position: defaultCamPos, fov: 50, near: 0.25, far: 1000 }} shadows gl={{ preserveDrawingBuffer: true }} onPointerMissed={handleCanvasMissed}
+        style={{ isolation: "isolate" /* keeps the 3D labels under the toolbar and loading screen */ }}>
         <ambientLight intensity={0.85} />
         {/* Soft neutral fill lifts shaded siding without adding hard shadows
             or changing the selected wall, roof, and trim colors. */}
@@ -799,7 +818,7 @@ export default function BuildingPreview({
         <SceneEnvironment topView={viewMode === "top"} active={display.background === "backyard"}
           presetId={display.background || "default"} maxDim={maxDim} />
         <ViewerControlBridge apiRef={apiRef} planApiRef={planApiRef} onNavSnapshot={handleNavSnapshot} maxDim={maxDim} grid={grid} center={viewCenter} homeX={homeX}
-          fitBox={fitBox} autoFit={viewMode !== "top" && !highlightedWall} />
+          fitBox={fitBox} autoFit={viewMode !== "top" && !highlightedWall} sceneKey={sceneKey} onSceneReady={setReadyKey} />
 
         {/* Building (mirrored on X — see MIRROR_X): Left shows on the viewer's left. */}
         <RollupDoorColorContext.Provider value={rollupDoorColor}>
@@ -905,6 +924,11 @@ export default function BuildingPreview({
         onModeChange={setViewMode}
         topView={topViewSnapshot}
       />
+
+      {/* Not in Top View: the floor plan updates at once. */}
+      {sceneLoading && viewMode !== "top" && (
+        <BuildingLoadingOverlay label={readyKey == null ? "Loading building…" : "Updating building…"} />
+      )}
     </div>
   );
 }
@@ -5338,12 +5362,13 @@ function CameraController({ highlightedWall, grid, maxDim, storage = null, leant
 // camera snapshot after every user navigation (OrbitControls "end" event)
 // so the toolbar's undo/redo can walk back and forth through past views.
 
-function ViewerControlBridge({ apiRef, planApiRef, onNavSnapshot, maxDim, grid, center, fitBox = null, autoFit = true, homeX = MIRROR_X }) {
+function ViewerControlBridge({ apiRef, planApiRef, onNavSnapshot, maxDim, grid, center, fitBox = null, autoFit = true, homeX = MIRROR_X, sceneKey = "", onSceneReady = null }) {
   const { camera, gl, scene, controls } = useThree();
   const anim = useRef(null);        // { pos, tgt } — smooth camera transition
   const baseDist = useRef(null);    // 100% zoom distance (updated by auto-fit)
   const inited = useRef(false);
-  const fittedOnce = useRef(false);
+  const lastFit = useRef(null);     // fitKey the camera was last framed for
+  const readyOnce = useRef(false);
 
   // Distance (100% zoom) that frames the whole building in the current
   // viewport: bounding-sphere radius over the narrower half-FOV (portrait /
@@ -5496,24 +5521,39 @@ function ViewerControlBridge({ apiRef, planApiRef, onNavSnapshot, maxDim, grid, 
   }, [camera, gl, scene, controls, apiRef, planApiRef, maxDim, grid, center, fitBox, onNavSnapshot, homeX]);
 
   // Auto-fit: when the building's overall size or center changes (style,
-  // size, lean-tos, roof extension), re-frame at the home view. First run
-  // jumps instantly; later changes glide after a short debounce (typing /
-  // slider). Skipped in Top View and while a wall/lean-to focus is active —
-  // the focus-end effect returns home with the new fit.
+  // size, lean-tos, roof extension), re-frame at the home view after a short
+  // debounce. The loading screen covers the view meanwhile, so the camera
+  // jumps instead of gliding; the scene is reported ready once the new view
+  // has been drawn. The re-frame is skipped in Top View and while a
+  // wall/lean-to focus is active — the focus-end effect returns home with the
+  // new fit.
   const fitKey = fitBox
     ? [fitBox.sizeX, fitBox.sizeY, fitBox.sizeZ, center.x, center.z].map((v) => Number(v).toFixed(2)).join("|")
     : "";
   useEffect(() => {
-    if (!controls || !autoFit || !fitKey || !apiRef.current?.setView) return;
-    if (!fittedOnce.current) {
-      fittedOnce.current = true;
-      apiRef.current.setView("home", { instant: true });
-      return;
-    }
-    const t = window.setTimeout(() => apiRef.current?.setView("home"), 250);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- refit only when the size key changes
-  }, [fitKey, controls]);
+    if (!controls || !apiRef.current?.setView) return undefined;
+    let frame = 0;
+    // Wait for the scene to be drawn from the new camera position.
+    const reportAfter = (frames) => {
+      frame = window.requestAnimationFrame(() => {
+        if (frames > 1) { reportAfter(frames - 1); return; }
+        readyOnce.current = true;
+        onSceneReady?.(sceneKey);
+      });
+    };
+    const t = window.setTimeout(() => {
+      if (autoFit && fitKey && lastFit.current !== fitKey) {
+        lastFit.current = fitKey;
+        apiRef.current?.setView("home", { instant: true });
+      }
+      reportAfter(3);
+    }, readyOnce.current ? 250 : 0);
+    return () => {
+      window.clearTimeout(t);
+      window.cancelAnimationFrame(frame);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refit only when the style or size changes
+  }, [sceneKey, controls]);
 
   // Record a view snapshot after each user navigation gesture
   useEffect(() => {

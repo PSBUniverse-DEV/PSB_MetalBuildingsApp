@@ -13,6 +13,10 @@ function rollupExtraRows(seal, opener, openerPrice = 0, sealPrice = 0) {
   ];
 }
 
+// "Sidewall Header Bar" row under an opening that is charged for one.
+const headerBarRows = (item) =>
+  item.headerBar > 0 ? [{ label: 'Sidewall Header Bar', price: item.headerBar }] : [];
+
 const DOOR_WINDOW_DOOR_TYPES = new Set([
   "door",
   "rollup_door",
@@ -208,14 +212,14 @@ function buildJTrimItems(wallItems, leantos, jTrimSelection) {
   return items;
 }
 
-function buildDoorWindowItems(doorWindowSelections, doorWindowItems) {
+function buildDoorWindowItems(doorWindowSelections, doorWindowItems, headerBarPriceOf = () => 0) {
   const items = [];
   if (!doorWindowSelections) return items;
 
   for (const [wall, entries] of Object.entries(doorWindowSelections)) {
     if (!Array.isArray(entries) || entries.length === 0) continue;
     const wallLabel = wall.charAt(0).toUpperCase() + wall.slice(1);
-    for (const entry of entries) {
+    for (const [idx, entry] of entries.entries()) {
       const dbItem = doorWindowItems?.find((i) => i.item_id === entry.item_id);
       const type = dbItem?.item_type ?? entry.item_type ?? (String(entry.name ?? "").toLowerCase().includes("window") ? "window" : "");
       items.push({
@@ -229,6 +233,7 @@ function buildDoorWindowItems(doorWindowSelections, doorWindowItems) {
         corners: rollupCornersOf({ ...entry, item_type: type }),
         seal: rollupSealOf({ ...entry, item_type: type }),
         opener: rollupOpenerOf({ ...entry, item_type: type }),
+        headerBar: Number(headerBarPriceOf(wall, idx)) || 0,
       });
     }
   }
@@ -370,6 +375,8 @@ export function buildEstimate(params) {
     rollupOpenerPrice = 0,
     // (entry) → that roll-up's seal price (Door Seal options, by door size).
     rollupSealPriceOf = () => 0,
+    // (wall, idx) → header bar charge of that center section opening.
+    headerBarPriceOf = () => 0,
     wallSelections,
     panelFeature,
     panelLocations,
@@ -566,7 +573,7 @@ export function buildEstimate(params) {
   }
 
   const allDoorWindowItems = [
-    ...buildDoorWindowItems(doorWindowSelections, doorWindowItems),
+    ...buildDoorWindowItems(doorWindowSelections, doorWindowItems, headerBarPriceOf),
     ...buildDoorWindowItems(
       storageOpenings
         ? {
@@ -591,10 +598,11 @@ export function buildEstimate(params) {
       // Roll-up doors get a "Corners: <choice>" row.
       ...(i.corners ? [{ label: 'Corners', value: i.corners }] : []),
       ...rollupExtraRows(i.seal, i.opener, rollupOpenerPrice, rollupSealPriceOf({ name: i.name, item_type: i.type, seal: i.seal })),
+      ...headerBarRows(i),
     ]);
   const windowItems = allDoorWindowItems
     .filter((i) => DOOR_WINDOW_WINDOW_TYPES.has(i.type.toLowerCase()))
-    .map((i) => ({ label: i.name, value: i.wallLabel, price: i.price }));
+    .flatMap((i) => [{ label: i.name, value: i.wallLabel, price: i.price }, ...headerBarRows(i)]);
   const uncategorizedDoorWindowItems = allDoorWindowItems.filter(
     (i) => !DOOR_WINDOW_DOOR_TYPES.has(i.type.toLowerCase()) && !DOOR_WINDOW_WINDOW_TYPES.has(i.type.toLowerCase())
   );
@@ -619,7 +627,7 @@ export function buildEstimate(params) {
     }
   }
   for (const item of uncategorizedDoorWindowItems) {
-    additionalItems.push({ label: item.name, value: item.wallLabel, price: item.price });
+    additionalItems.push({ label: item.name, value: item.wallLabel, price: item.price }, ...headerBarRows(item));
   }
 
   const regionName = selectedRegion?.name;

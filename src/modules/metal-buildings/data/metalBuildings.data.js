@@ -312,6 +312,42 @@ export function lookupRollupSealPrice({ options = [], featureId, sealName, width
   return row ? Number(row.price) || 0 : null;
 }
 
+/**
+ * Sidewall Header Bar price from the "Sidewall Header Bar" feature options.
+ * Row name = what it applies to ("Door or Window", "Roll-up Door", "Frameout"),
+ * with an optional building width range ("Roll-up Door 0-30"). Max Width = the
+ * widest opening the row covers, in feet (empty = any); the smallest row that
+ * fits wins. A row mapped to the region wins, then rows for all regions.
+ * Returns the price, or null when no row fits.
+ */
+const HEADER_BAR_ROW_NAMES = {
+  door: /^door\s*(?:or|\/|&)\s*window\b/i,
+  "walk_in_door": /^door\s*(?:or|\/|&)\s*window\b/i,
+  "walk-in_door": /^door\s*(?:or|\/|&)\s*window\b/i,
+  window: /^door\s*(?:or|\/|&)\s*window\b/i,
+  rollup_door: /^roll[\s-]?up\b/i,
+  frameout: /^frame[\s-]?out\b/i,
+  frame_out: /^frame[\s-]?out\b/i,
+};
+export function lookupHeaderBarPrice({ options = [], featureId, itemType, buildingWidth, openingWidth, regionId }) {
+  const nameRe = HEADER_BAR_ROW_NAMES[itemType];
+  if (!nameRe || featureId == null) return null;
+  const maxOf = (o) => (o.max_width == null || o.max_width === "" ? Infinity : Number(o.max_width));
+  const matches = (options ?? [])
+    .filter((o) => {
+      const name = String(o.name ?? "").trim();
+      if (o.feature_id !== featureId || o.is_active === false || !nameRe.test(name)) return false;
+      const range = /(\d+)\s*[-–]\s*(\d+)/.exec(name);
+      return (!range || (buildingWidth >= Number(range[1]) && buildingWidth <= Number(range[2])))
+        && openingWidth <= maxOf(o) + 1e-6;
+    })
+    .sort((a, b) => (maxOf(a) === maxOf(b) ? 0 : maxOf(a) - maxOf(b)));
+  const regionsOf = (r) => (r.metal_m_region_feature_option ?? []).map((m) => String(m.region_id));
+  const row = matches.find((r) => regionsOf(r).includes(String(regionId)))
+    ?? matches.find((r) => regionsOf(r).length === 0);
+  return row ? Number(row.price) || 0 : null;
+}
+
 export function lookupCustomFrameoutPrice({ rows = [], regionId, buildingWidth, isEndWall, width, height }) {
   // A range with only one value set means exactly that value.
   const inRange = (v, min, max) =>
