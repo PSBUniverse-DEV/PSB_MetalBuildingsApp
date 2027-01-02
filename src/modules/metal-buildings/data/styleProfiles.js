@@ -624,10 +624,13 @@ const WRAPAROUND_LEANTOS_SETUP = {
  * The style_id whose base structure prices a style uses: its own, or the style
  * named in its design (RV Cover → A Frame Carport). Falls back to its own when
  * that style is not found.
+ * Garage is matched on its NAME: Triple Wide shares the Garage profile but
+ * keeps its own prices.
  */
 export function getBasePriceStyleId(style, styles = []) {
   const clean = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  const wanted = clean(getStyleDefaultSetup(style)?.basePriceStyle);
+  const isGarage = /\bgarage\b/i.test(String(style?.name ?? ""));
+  const wanted = clean(isGarage ? "A Frame Carport" : getStyleDefaultSetup(style)?.basePriceStyle);
   const source = wanted ? styles.find((s) => clean(s.name) === wanted) : null;
   return (source ?? style)?.style_id ?? null;
 }
